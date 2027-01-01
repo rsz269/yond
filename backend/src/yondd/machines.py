@@ -44,6 +44,7 @@ SERVER = "yond-machines"  # what the agents know us as
 PROTOCOLS = ("2025-06-18", "2025-03-26")
 APPROVED_NOTE = "The user agreed to start the machine. Call machine_status until it is ready, then continue."
 READY_NOTE = "The cloud machine is ready. Call machine_status for how to log in, then continue."
+FAILED_NOTE = "The machine could not be started: "  # and why
 
 INSTRUCTIONS = (
     "Cloud machines for work that this computer cannot do, such as benchmarks on a certain kind of processor. Use these tools, "
@@ -157,6 +158,31 @@ def _ours(config: Config) -> list[str]:
 def _span(seconds: float) -> str:
     minutes = max(0, round(seconds / 60))
     return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+def note_from_user_message(update: dict, id: str) -> dict | None:
+    """Turns what we have told the agent in the user's place into a tool call, so that it does not look like theirs. `id` is for one without any."""
+    if update.get("sessionUpdate") != "user_message_chunk":
+        return None
+    text = (update.get("content") or {}).get("text")
+    if not isinstance(text, str):
+        return None
+    if text == APPROVED_NOTE:
+        title, status = "Cloud machine approved", "completed"
+    elif text == READY_NOTE:
+        title, status = "Cloud machine ready", "completed"
+    elif text.startswith(FAILED_NOTE):
+        title, status = "Cloud machine failed to start", "failed"
+    else:
+        return None
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": update.get("messageId") or id,
+        "title": title,
+        "kind": "other",
+        "status": status,
+        "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+    }
 
 
 def _hours(hours: float) -> str:
@@ -275,7 +301,7 @@ class Machines:
         except Exception as exc:  # whatever it is, a machine must not be left behind, nor the agents be ended
             log.warning("%s: %s", self.status, exc, exc_info=not isinstance(exc, MachineError))
             if self.status == "creating":  # there may be something, whatever they say
-                self._tell(status="deleting", why=f"The machine could not be started: {exc}", failed=True, told=False)
+                self._tell(status="deleting", why=f"{FAILED_NOTE}{exc}", failed=True, told=False)
             else:
                 await asyncio.sleep(RETRY)
 

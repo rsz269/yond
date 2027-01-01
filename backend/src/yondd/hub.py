@@ -196,6 +196,7 @@ class Hub:
         self._decoders = asyncio.Semaphore(2)  # large pictures take much memory
         self._compact_stored()
         self._migrate_compactions()
+        self._migrate_machine_notes()
         going_on = self._take_over(before) if before else []
         # Turns that were running when the daemon last stopped.
         for session in store.sessions():
@@ -486,7 +487,8 @@ class Hub:
                 return {}
             message_id = message_id or str(uuid.uuid4())
             for block in prompt:  # the agent does not echo these
-                self._append(id, {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block})
+                update = {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block}
+                self._append(id, machines.note_from_user_message(update, message_id) or update)
             self._count_turn(id, +1)
             self._prompting += 1  # which `_finish` takes back
             asked = self._agent(self._require(id)).request("session/prompt", {"sessionId": id, "prompt": prompt})
@@ -703,6 +705,17 @@ class Hub:
                 self.store.replace_events(session["id"], [update for update in fixed if update.get("sessionUpdate") != "_yond/history_replaced"])
         self.store.set_meta("compactions", "1")
 
+    def _migrate_machine_notes(self) -> None:
+        """Once, for our notes about cloud machines stored as if the user had written them."""
+        if self.store.get_meta("machine_notes"):
+            return
+        for session in self.store.sessions():
+            updates = [json.loads(event["data"]) for event in self.store.events(session["id"], 0, -1)]
+            fixed = [machines.note_from_user_message(update, f"machine-note-{i}") or update for i, update in enumerate(updates)]
+            if fixed != updates:
+                self.store.replace_events(session["id"], [update for update in fixed if update.get("sessionUpdate") != "_yond/history_replaced"])
+        self.store.set_meta("machine_notes", "1")
+
     def _keep_mark(self, id: str) -> None:
         """After a turn of ours: what the agent has now is what we have. Unless a terminal may have had a hand in it."""
         if id in self._look_for_terminals():
@@ -882,6 +895,10 @@ class Hub:
         elif kind == "user_message_chunk" and session["agent"] == "claude":
             if converted := claude.compaction_from_user_message(update):
                 update = converted
+        if kind == "user_message_chunk":
+            # By its place, so that it is the same each time that we import the history.
+            note = f"machine-note-{len(self._importing[id].updates)}" if id in self._importing else str(uuid.uuid4())
+            update = machines.note_from_user_message(update, note) or update
         match update.get("sessionUpdate"):
             case "session_info_update":
                 if update.get("title"):

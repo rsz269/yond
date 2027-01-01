@@ -174,6 +174,13 @@ def user_texts(phone, session):
     return [u["update"]["content"]["text"] for u in phone.updates(session) if u["update"]["sessionUpdate"] == "user_message_chunk"]
 
 
+def machine_notes(phone, session):
+    updates = [u["update"] for u in phone.updates(session)]
+    return [
+        u["content"][0]["content"]["text"] for u in updates if u["sessionUpdate"] == "tool_call" and u["title"].startswith("Cloud machine ")
+    ]
+
+
 @needs_bwrap
 async def test_a_machine(tmp_path, cloud):
     (cloud.path / "yond-old.machine").touch()
@@ -289,11 +296,11 @@ async def test_wakes_idle_session_after_approval(tmp_path, cloud, monkeypatch):
         assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
         asked = await phone.update(id, "_yond/permission_requested")
         await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
-        await phone.until(lambda p: APPROVED_NOTE in user_texts(p, id))
-        await phone.until(lambda p: READY_NOTE in user_texts(p, id))
+        await phone.until(lambda p: APPROVED_NOTE in machine_notes(p, id))
+        await phone.until(lambda p: READY_NOTE in machine_notes(p, id))
         await phone.until(lambda p: sum(u["update"]["sessionUpdate"] == "_yond/turn_ended" for u in p.updates(id)) == 2)
         assert "is ready" in await call_tool(hub, id, "machine_status")
-        assert user_texts(phone, id) == [APPROVED_NOTE, READY_NOTE]
+        assert machine_notes(phone, id) == [APPROVED_NOTE, READY_NOTE] and user_texts(phone, id) == []
         assert "as you asked" in await call_tool(hub, id, "delete_machine")
         assert not cloud.machines()
 
@@ -341,9 +348,9 @@ async def test_wakes_on_turn_end_if_ready_meanwhile(tmp_path, cloud, monkeypatch
         await asyncio.sleep(0.05)
         assert user_texts(phone, id) == ["wait"]
         await phone.prompt(id, "hi")
-        await phone.until(lambda p: READY_NOTE in user_texts(p, id))
+        await phone.until(lambda p: READY_NOTE in machine_notes(p, id))
         await phone.until(lambda p: sum(u["update"]["sessionUpdate"] == "_yond/turn_ended" for u in p.updates(id)) == 3)
-        assert user_texts(phone, id) == ["wait", "hi", READY_NOTE]
+        assert user_texts(phone, id) == ["wait", "hi"] and machine_notes(phone, id) == [READY_NOTE]
         assert "as you asked" in await call_tool(hub, id, "delete_machine")
 
 
@@ -356,8 +363,29 @@ async def test_wakes_idle_session_when_creation_fails(tmp_path, cloud, monkeypat
         assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
         asked = await phone.update(id, "_yond/permission_requested")
         await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
-        await phone.until(lambda p: any("EXHAUSTED" in text for text in user_texts(p, id)))
+        await phone.until(lambda p: any("EXHAUSTED" in text for text in machine_notes(p, id)))
+        assert user_texts(phone, id) == []
         assert not cloud.machines()
+
+
+async def test_notes_in_the_history(tmp_path, cloud, monkeypatch):
+    """Neither what the agent repeats of our notes, nor what we have stored of them before, looks like the user's."""
+    said = lambda text: {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}  # noqa: E731
+    async with running_hub(tmp_path, monkeypatch) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        kinds = lambda: [json.loads(event["data"])["sessionUpdate"] for event in hub.store.events(id, 0, -1)]  # noqa: E731
+        for text in (APPROVED_NOTE, "hi", APPROVED_NOTE):
+            hub._on_update(id, said(text))
+        assert kinds() == ["tool_call", "user_message_chunk", "tool_call"]
+
+        hub.store.clear_events(id)
+        for text in (APPROVED_NOTE, "hi", APPROVED_NOTE):
+            hub.store.append(id, said(text))
+        hub.store.set_meta("machine_notes", "")
+        hub._migrate_machine_notes()
+        assert kinds() == ["_yond/history_replaced", "tool_call", "user_message_chunk", "tool_call"]
+        ids = [json.loads(event["data"]).get("toolCallId") for event in hub.store.events(id, 0, -1)]
+        assert ids[1] and ids[3] and ids[1] != ids[3]
 
 
 async def test_forget_while_creating(tmp_path, cloud, monkeypatch):
