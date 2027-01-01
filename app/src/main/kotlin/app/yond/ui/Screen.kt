@@ -34,10 +34,13 @@ fun Activity.show(layout: Int, list: Int = 0) {
 val Session.place: String get() = Folder(cwd, folder ?: cwd).place
 val Folder.place: String get() = clean(name.ifEmpty { cwd.trimEnd('/').substringAfterLast('/') })
 
-/** What to say about the connection; null if all is well. */
-fun Activity.connectionProblem(state: Client.State?): String? = when (state) {
+/** What to say about the connection; null if all is well. We only hear of the daemon's first agent: others start when needed. */
+fun Activity.connectionProblem(state: Client.State?, agent: String? = null): String? = when (state) {
     null, Client.State.Connecting -> getString(R.string.state_connecting, app.backend.server.value?.name.orEmpty())
-    is Client.State.Connected -> if (state.banner.agentReady) null else getString(R.string.state_agent)
+    is Client.State.Connected -> state.banner.agents.firstOrNull().let { first ->
+        if (state.banner.agentReady || (agent != null && first != null && agent != first.name && agent != first.id)) null
+        else getString(R.string.state_agent, first?.name ?: getString(R.string.agent_title))
+    }
     is Client.State.Offline -> getString(reasonText(state.reason))
 }
 

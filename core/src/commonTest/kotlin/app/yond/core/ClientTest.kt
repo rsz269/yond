@@ -60,6 +60,22 @@ class ClientTest {
     private suspend fun seqs(client: Client, until: Long) =
         client.follow("s1").takeWhile { it !is Update.Event || it.seq < until }.toList().filterIsInstance<Update.Event>().map { it.seq }
 
+    @Test fun tellsWhetherTheAgentIsReady() = test(
+        { method, params, answer ->
+            val ready = params.text("sessionId")
+            if (method == "session/cancel") send("""{"method":"_yond/agent","params":{"ready":$ready}}""")
+            answer(""""result":{}""")
+        },
+    ) { client ->
+        suspend fun until(ready: Boolean) = client.state.first { it is Client.State.Connected && it.banner.agentReady == ready }
+        until(true)
+        client.cancel("false")
+        until(false)
+        client.cancel("true") // on the same connection
+        until(true)
+        assertEquals(listOf("session/cancel", "session/cancel"), calls)
+    }
+
     @Test fun watchesSessionsAcrossConnections() = test(
         { _, _, answer ->
             send("""{"method":"_yond/session/changed","params":{"session":${session(3, running = true)}}}""") // older than the list

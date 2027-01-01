@@ -52,6 +52,7 @@ class Client(
     private val link = MutableStateFlow(Link(State.Connecting))
     private val followers = MutableStateFlow(emptyMap<String, Channel<Delivery>>())
     private val watchers = MutableStateFlow(emptyList<Channel<Delivery>>())
+    @kotlin.concurrent.Volatile private var cameUp = false // the agent, as far as this connection has told
     private val hurry = Channel<Unit>(Channel.CONFLATED) // do not wait before the next try
     private val job = scope.launch { stayConnected() }
 
@@ -123,7 +124,7 @@ class Client(
         val asked = watchers.value.map { watcher -> CompletableDeferred<Unit>().also { watcher.trySend(Delivery.Refresh(it)) } }
         coroutineScope {
             val lost = launch {
-                link.first { it !== before }
+                link.first { it.socket !== before.socket }
                 throw ConnectionException(Reason.UNREACHABLE)
             }
             asked.awaitAll()
@@ -322,10 +323,12 @@ class Client(
         while (true) {
             var socket: RpcSocket? = null
             val reason = try {
+                cameUp = false
                 socket = RpcSocket.open(endpoint, ::deliver)
                 val banner = socket.banner()
                 failures = 0
                 link.value = Link(State.Connected(banner), socket)
+                if (cameUp) tellReady(true) // just after the daemon had answered
                 socket.awaitEnd().reason
             } catch (e: ConnectionException) {
                 e.reason
@@ -342,7 +345,16 @@ class Client(
         }
     }
 
+    private fun tellReady(ready: Boolean) = link.update {
+        if (it.state is State.Connected) Link(State.Connected(it.state.banner.copy(agentReady = ready)), it.socket) else it
+    }
+
     private fun deliver(method: String, params: JsonObject) {
+        if (method == "_yond/agent") {
+            val ready = params.text("ready") == "true"
+            cameUp = ready
+            return tellReady(ready)
+        }
         val (id, update) = when (method) {
             "session/update" -> {
                 val data = params.obj("update") ?: return

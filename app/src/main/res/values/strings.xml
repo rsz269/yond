@@ -83,7 +83,7 @@
     <string name="unpair_message">This device forgets the computer and the conversations it has stored. They stay on the computer. To shut this device out there too, run “yondd devices” and “yondd revoke”.</string>
 
     <string name="state_connecting">Connecting to %1$s…</string>
-    <string name="state_agent">The agent is starting…</string>
+    <string name="state_agent">%1$s is starting…</string>
     <string name="reason_unreachable">Cannot reach the computer</string>
     <string name="reason_certificate">That is not the computer this device was paired with</string>
     <string name="reason_not_paired">No longer paired. Pair again.</string>
