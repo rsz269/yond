@@ -61,6 +61,17 @@
         android:textSize="16sp"
         android:visibility="gone" />
 
+    <Switch
+        android:id="@+id/accept_all"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="@font/sans"
+        android:minHeight="48dp"
+        android:text="@string/setting_accept_all"
+        android:textColor="@color/text"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/accept_note"
         android:layout_width="match_parent"

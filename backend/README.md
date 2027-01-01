@@ -40,7 +40,8 @@ The agent runs in [bubblewrap](https://github.com/containers/bubblewrap), as you
 
 It does not have the rest of your home folder, `yondd`'s own data, other programs' processes, or sockets such as
 Docker's, D-Bus's, the SSH agent's and X11's (the last needs Linux 6.12). `yondd` itself is outside, where the agent
-cannot answer its own permission requests.
+cannot answer its own permission requests. With `_yond/accept_all` on, which is set for each session and off at first, nobody
+looks at those: then this sandbox is all that limits the agent.
 
 It still has the network, including services on this computer and your home network, everything in `root`, and all
 of `agy`'s conversations. It can leave things in `root` that you run later, such as a git hook.
@@ -84,7 +85,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | `session/new {cwd}` | Answers like subscribe. The session starts in the mode `accept-edits`, if the agent has it: it edits files without asking, but still asks before commands. `cwd` can be relative to the folder the agent may use |
 | `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
 | `session/cancel {sessionId}` | |
-| `_yond/session/options {sessionId}` | The model, thinking level and mode, with what there is to choose from: ACP's `configOptions` |
+| `_yond/session/options {sessionId}` | The model, thinking level and mode, with what there is to choose from: ACP's `configOptions`. Besides the agent's, `_yond/accept_all` is `on` if `yondd` allows by itself whatever the agent asks permission for, once each time. Questions with several ways to allow still go to the user |
 | `session/set_config_option {sessionId, configId, value}` | Changes one, and answers with all of them. `yondd` sets it again whenever the agent has restarted |
 | `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
 | `_yond/session/unsubscribe {sessionId}` | |

@@ -19,6 +19,7 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
     private val view: View = activity.layoutInflater.inflate(R.layout.dialog_settings, null)
     private val dialog = AlertDialog.Builder(activity).setTitle(R.string.settings).setView(view).setPositiveButton(R.string.done, null).show()
     private val accept: Switch = view.findViewById(R.id.accept)
+    private val acceptAll: Switch = view.findViewById(R.id.accept_all)
 
     init {
         for ((id, setting) in LISTS) view.findViewById<Spinner>(id).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -30,6 +31,7 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
             override fun onNothingSelected(parent: AdapterView<*>) = Unit
         }
         accept.setOnClickListener { chat.choose(MODE, if (accept.isChecked) ACCEPT else ASK) }
+        acceptAll.setOnClickListener { chat.choose(ALL, if (acceptAll.isChecked) "on" else "off") }
         chat.clearError()
         chat.loadSettings()
         update()
@@ -55,9 +57,19 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
             list.isEnabled = enabled
         }
         val mode = find(MODE)?.takeIf { setting -> setting.choices.any { it.value == ACCEPT } }
-        for (id in listOf(R.id.accept, R.id.accept_note)) view.findViewById<View>(id).visibility = if (mode != null) View.VISIBLE else View.GONE
-        accept.isChecked = mode?.value == ACCEPT
-        accept.isEnabled = enabled
+        val all = find(ALL)
+        val allOn = all?.value == "on"
+        accept.visibility = if (mode != null) View.VISIBLE else View.GONE
+        accept.isChecked = mode?.value == ACCEPT || allOn
+        accept.isEnabled = enabled && !allOn // edits are among them
+        acceptAll.visibility = if (all != null) View.VISIBLE else View.GONE
+        acceptAll.isChecked = allOn
+        acceptAll.isEnabled = enabled
+        view.findViewById<TextView>(R.id.accept_note).let {
+            it.visibility = if (mode != null || all != null) View.VISIBLE else View.GONE
+            it.setText(if (allOn) R.string.setting_accept_all_note else R.string.setting_accept_note)
+            it.setTextColor(view.context.getColor(if (allOn) R.color.warning else R.color.dim))
+        }
         view.findViewById<TextView>(R.id.settings_status).let {
             val text = chat.error?.let(::clean) ?: if (chat.settings == null) view.context.getString(R.string.loading) else null
             it.text = text
@@ -71,6 +83,7 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
         // As agy calls them.
         val LISTS = listOf(R.id.model_list to "model", R.id.thinking_list to "thought_level")
         const val MODE = "mode"
+        const val ALL = "_yond/accept_all" // yondd's own
         const val ACCEPT = "accept-edits"
         const val ASK = "default"
     }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- On a dark tile, as in the launcher: the symbol can hardly be seen on white. With the space before the title, for which toolbars have no setting that works. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="46dp"
+    android:height="34dp"
+    android:viewportWidth="146"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/icon_background"
+        android:pathData="M26,0H82A26,26 0,0 1,108 26V82A26,26 0,0 1,82 108H26A26,26 0,0 1,0 82V26A26,26 0,0 1,26 0Z" />
+    <group
+        android:scaleX="0.19"
+        android:scaleY="0.19"
+        android:translateX="23"
+        android:translateY="27.6">
+        <path
+            android:fillColor="#DAFA00"
+            android:pathData="M0,0H102L146,67L91,138Z M220,0H326L116,278H14Z" />
+    </group>
+</vector>

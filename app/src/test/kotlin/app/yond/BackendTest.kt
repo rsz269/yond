@@ -151,7 +151,7 @@ class BackendTest {
         daemon.start()
         app(pair = true) { backend ->
             backend.setWanted(true)
-            fun Chat.now() = settings?.associate { it.id to it.value }
+            fun Chat.now() = settings?.associate { it.id to it.value }?.minus("_yond/accept_all")
             val chat = backend.chat(null, path)
             chat.loadSettings()
             until("the connection") { chat.error != null || chat.settings != null }

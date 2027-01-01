@@ -89,9 +89,11 @@ def turn(id, session, said):
         say(session, "waiting")
         cancelled.wait(20)
         reason = "cancelled"
-    elif text == "ask":
+    elif text in ("ask", "choose"):
         answers["perm"] = threading.Event(), {}
         options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]
+        if text == "choose":
+            options.append({"optionId": "other", "name": "Another way", "kind": "allow_once"})
         send(id="perm", method="session/request_permission", params={"sessionId": session, "toolCall": {"toolCallId": "t1", "title": "rm"}, "options": options})
         answers["perm"][0].wait(20)
         say(session, json.dumps(answers["perm"][1]["result"]["outcome"]))

@@ -360,6 +360,24 @@ class ScreensTest {
         dialog.dismiss()
         shows(conversation, "Claude · Low")
 
+        shadowOf(conversation).clickMenuItem(1)
+        val again = ShadowDialog.getLatestDialog() as AlertDialog
+        val all = again.findViewById<Switch>(R.id.accept_all)
+        until("the settings again") { all.visibility == View.VISIBLE && all.isEnabled }
+        assertTrue(!all.isChecked && again.findViewById<TextView>(R.id.accept_note).text.startsWith("The agent still asks"))
+        all.performClick()
+        until("the switch for all") { all.isEnabled && all.isChecked && !again.findViewById<Switch>(R.id.accept).isEnabled }
+        val decor = again.window!!.decorView
+        val whole = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        decor.draw(Canvas(whole))
+        File("build/screens/settings-all.png").outputStream().use { whole.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        type(conversation, "ask")
+        shows(conversation, "\"optionId\": \"yes\"")
+        assertEquals(View.GONE, conversation.findViewById<View>(R.id.question).visibility)
+        all.performClick()
+        until("it to be off") { all.isEnabled && !all.isChecked }
+        again.dismiss()
+
         fun working() = views(conversation.window.decorView).any { it.id == R.id.working }
         assertTrue(!working())
         type(conversation, "wait")
@@ -375,6 +393,12 @@ class ScreensTest {
         assertTrue(!working()) // it waits for us
         tap(conversation, "Allow")
         until("the end") { !working() && conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
+    }
+
+    @Test @Config(qualifiers = "+night") fun logoAtNight() {
+        val sessions = start(SessionsActivity::class.java)
+        assertTrue(sessions.findViewById<android.widget.Toolbar>(R.id.toolbar).logo != null)
+        picture(sessions, "unpaired-night")
     }
 
     @Test fun icon() {

@@ -41,7 +41,9 @@
     <string name="setting_model">Model</string>
     <string name="setting_thinking">Thinking</string>
     <string name="setting_accept">Accept edits automatically</string>
+    <string name="setting_accept_all">Accept all tool calls</string>
     <string name="setting_accept_note">The agent still asks before it runs commands.</string>
+    <string name="setting_accept_all_note">The agent runs commands without asking. It can change or delete anything in its folder on the computer, and use the network.</string>
     <string name="usage_context">Context</string>
     <string name="usage_session">Session</string>
     <string name="usage_week">Week</string>

@@ -33,6 +33,7 @@ CONFIG_KEYS = ("models", "modes", "configOptions")
 USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
 TERMINALS_CHECK = 2.0  # seconds; only while a client is connected
 AUTO_ACCEPT = {"mode": "accept-edits"}  # what new sessions start with, if the agent has it
+ACCEPT_ALL = "_yond/accept_all"  # a setting of our own: we answer the agent's permission requests ourselves
 ORDER = ("model", "thought_level", "mode")  # which levels there are depends on the model
 
 
@@ -255,10 +256,33 @@ class Hub:
         """The model and other settings, with what there is to choose from."""
         if not json.loads(self._require(id)["config"]).get("configOptions"):
             await self.open(id)
-        return {"configOptions": json.loads(self._require(id)["config"]).get("configOptions") or []}
+        session = self._require(id)
+        ours = {
+            "id": ACCEPT_ALL,
+            "name": "Accept all tool calls",
+            "type": "select",
+            "currentValue": "on" if self._accepts_all(session) else "off",
+            "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
+        }
+        return {"configOptions": [*(json.loads(session["config"]).get("configOptions") or []), ours]}
+
+    def _accepts_all(self, session) -> bool:
+        return json.loads(session["settings"]).get(ACCEPT_ALL) == "on"
+
+    def _set_accept_all(self, id: str, value: str) -> None:
+        if value not in ("on", "off"):
+            raise RpcError(rpc.INVALID_PARAMS, f"Not one of the choices: {value}")
+        self.store.update_session(id, settings=json.loads(self._require(id)["settings"]) | {ACCEPT_ALL: value})
+        if value == "on":
+            for owner, options, future in self._permissions.values():
+                if owner == id and not future.done() and (outcome := _acceptance(options)):
+                    future.set_result(outcome)
 
     async def set_option(self, id: str, option: str, value: str) -> dict:
         """Changes a setting, for as long as the session exists."""
+        if option == ACCEPT_ALL:
+            self._set_accept_all(id, value)
+            return await self.options(id)
         await self._load(id)
         async with self._locks[id]:
             await self._set_option(id, option, value)
@@ -430,7 +454,7 @@ class Hub:
         self.store.update_session(id, imported=1, mark=mark)
         if ours:
             await self._has_opened(id, mark, answer)
-        elif not json.loads(self._require(id)["settings"]):  # or it would seem to have another agent's
+        elif not json.loads(self._require(id)["settings"]).keys() - {ACCEPT_ALL}:  # or it would seem to have another agent's
             self._keep_config(id, answer)
         self._wake(id)
         self._changed(id)  # what was told meanwhile lacked things
@@ -478,10 +502,12 @@ class Hub:
         if method != "session/request_permission":
             raise RpcError(rpc.METHOD_NOT_FOUND, f"Not supported: {method}")
         id, request_id = params["sessionId"], str(uuid.uuid4())
-        if not self.store.session(id):
+        session, options = self.store.session(id), params.get("options", [])
+        if not session:
             return {"outcome": {"outcome": "cancelled"}}
+        if self._accepts_all(session) and (outcome := _acceptance(options)):
+            return {"outcome": outcome}  # the call itself is among the events
         future = asyncio.get_running_loop().create_future()
-        options = params.get("options", [])
         self._permissions[request_id] = (id, options, future)
         self._append(
             id, {"sessionUpdate": "_yond/permission_requested", "requestId": request_id, "toolCall": params.get("toolCall"), "options": options}
@@ -532,6 +558,12 @@ class Hub:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda done: done.cancelled() or done.exception())  # reported to the caller, if still there
+
+
+def _acceptance(options: list[dict]) -> dict | None:
+    """To allow it this once. None if there is more than one way to, since then it is for the user to choose."""
+    ways = [option["optionId"] for option in options if option.get("kind") == "allow_once"]
+    return {"outcome": "selected", "optionId": ways[0]} if len(ways) == 1 else None
 
 
 def _values(config: dict) -> dict[str, str]:
