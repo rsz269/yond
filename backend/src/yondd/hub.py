@@ -32,6 +32,7 @@ log = logging.getLogger("yondd.hub")
 CONFIG_KEYS = ("models", "modes", "configOptions")
 USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
 TERMINALS_CHECK = 2.0  # seconds; only while a client is connected
+NAMES = {"agy": "Antigravity"}  # what people call the agents, by program
 AUTO_ACCEPT = {"mode": "accept-edits"}  # what new sessions start with, if the agent has it
 ACCEPT_ALL = "_yond/accept_all"  # a setting of our own: we answer the agent's permission requests ourselves
 ORDER = ("model", "thought_level", "mode")  # which levels there are depends on the model
@@ -50,6 +51,7 @@ class Hub:
     ):
         self.store = store
         self.sandbox = sandbox
+        self._agent_name = NAMES.get(os.path.basename(command[0]))
         if sandbox:
             command = sandbox.command(command)
             agent_options["before_exec"] = scope_sockets
@@ -107,6 +109,7 @@ class Hub:
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
                 **({"terminal": True} if id in self._terminals else {}),
+                **({"agent": agent} if (agent := self._agent_name or self.agent.info.get("agentInfo", {}).get("name")) else {}),
                 **({"model": model} if model else {}),
                 **({"thinking": thinking} if thinking else {}),
                 **({"folder": self.sandbox.name(session["cwd"])} if self.sandbox and self._allows(session["cwd"]) else {}),

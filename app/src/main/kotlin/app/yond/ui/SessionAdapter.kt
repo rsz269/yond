@@ -44,7 +44,7 @@ class SessionAdapter(private val onOpen: (Session) -> Unit, private val onHold: 
                 session.terminal -> R.string.status_terminal
                 else -> null
             }
-            activity.text = listOfNotNull(status?.let { "● " + context.getString(it) }, age(session.updatedAt)).joinToString(" · ")
+            activity.text = listOfNotNull(status?.let { "● " + context.getString(it) }, session.agent?.let(::clean), age(session.updatedAt)).joinToString(" · ")
             activity.setTextColor(
                 context.getColor(
                     when (status) {

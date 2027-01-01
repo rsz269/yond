@@ -3,7 +3,7 @@ import json
 from datetime import datetime
 
 from yondd import usage
-from yondd.hub import _model
+from yondd.hub import Hub, _model
 
 
 async def test_usage(daemon):
@@ -45,6 +45,13 @@ async def test_usage_during_a_turn(daemon):
             turn = phone.prompt(id, "hello", timeout=5)
             assert len((await phone.call("_yond/usage", sessionId=id))["limits"]) == 2
             assert (await turn)["result"]["stopReason"] == "end_turn"
+
+
+async def test_the_agents_name(daemon):
+    async with daemon.running(), daemon.phone() as phone:
+        answer = await phone.call("session/new", cwd=str(daemon.project))
+        assert answer["session"]["_meta"]["agent"] == "fake"  # as it calls itself
+        assert Hub(daemon.store, ["/some/where/agy", "acp"])._agent_name == "Antigravity"
 
 
 async def test_opening_for_the_first_time(daemon):

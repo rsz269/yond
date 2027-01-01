@@ -166,7 +166,7 @@ class ScreensTest {
         tap(sessions, "A title")
         val opening = follow(sessions)
         val terminal = daemon.terminal(opening.getStringExtra("id")!!)
-        shows(sessions, "● Open in a terminal")
+        shows(sessions, "● Open in a terminal · fake · ")
         picture(sessions, "sessions")
         terminal.outputStream.close()
         until("the terminal to close") { "●" !in texts(sessions) }

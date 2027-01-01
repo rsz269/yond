@@ -18,6 +18,7 @@ data class Session(
     val model: String? = null, // their names
     val thinking: String? = null,
     val terminal: Boolean = false, // whether the agent also has it open in a terminal
+    val agent: String? = null, // its name
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("sessionId", id)
@@ -32,6 +33,7 @@ data class Session(
             if (model != null) put("model", model)
             if (thinking != null) put("thinking", thinking)
             if (terminal) put("terminal", true)
+            if (agent != null) put("agent", agent)
         }
     }
 
@@ -51,6 +53,7 @@ data class Session(
                 model = meta.text("model"),
                 thinking = meta.text("thinking"),
                 terminal = meta.text("terminal") == "true",
+                agent = meta.text("agent"),
             )
         }
     }
