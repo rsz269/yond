@@ -271,6 +271,7 @@ function openConversation(id, cwd, agent, initialSession = null) {
   };
   state.active = chat;
   state.following = true;
+  pinned = { top: 0, height: 0 };
 
   $("transcript-items").textContent = "";
   $("transcript-outgoing").textContent = "";
@@ -292,6 +293,18 @@ function openConversation(id, cwd, agent, initialSession = null) {
 
 function openExisting(session) {
   openConversation(session.sessionId, session.cwd, null, session);
+}
+
+/** Once for all events that come before the next frame: a long conversation has thousands. */
+function renderSoon(chat) {
+  if (chat.rendering) return;
+  chat.rendering = requestAnimationFrame(() => {
+    chat.rendering = null;
+    if (state.active !== chat) return;
+    pruneArrivedOutgoing(chat);
+    renderTranscript(false);
+    renderChatStatus();
+  });
 }
 
 function startFollowing(chat) {
@@ -323,9 +336,7 @@ function startFollowing(chat) {
           chat.loading = false;
           chat.error = null;
         }
-        pruneArrivedOutgoing(chat);
-        renderTranscript(false);
-        renderChatStatus();
+        renderSoon(chat);
       },
       session(data) {
         if (state.active !== chat) return;
@@ -621,10 +632,25 @@ function buildPicturesRow(sessionId, pictures, mine) {
   return row;
 }
 
-function scrollToBottom() {
+// Where we last scrolled to. Scroll events come late, when there can be more below already: that is not the user's doing.
+let pinned = { top: 0, height: 0 };
+
+function pin() {
   const el = $("transcript");
+  el.scrollTop = el.scrollHeight;
+  pinned = { top: el.scrollTop, height: el.scrollHeight };
+}
+
+function onScroll() {
+  const el = $("transcript");
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) state.following = true;
+  // Up, and not because there is less to show.
+  else if (el.scrollTop < pinned.top && el.scrollHeight >= pinned.height) state.following = false;
+}
+
+function scrollToBottom() {
   requestAnimationFrame(() => {
-    el.scrollTop = el.scrollHeight;
+    if (state.following) pin();
   });
 }
 
@@ -1175,10 +1201,9 @@ function wireEvents() {
     if (files.length) attachFiles(files);
   });
 
-  $("transcript").addEventListener("scroll", (ev) => {
-    const el = ev.target;
-    state.following = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-  });
+  $("transcript").addEventListener("scroll", onScroll);
+  const resized = new ResizeObserver(() => state.following && pin()); // also when a picture or a question appears
+  for (const id of ["transcript", "transcript-items", "transcript-outgoing"]) resized.observe($(id));
 
   $("new-dialog").querySelector("form").addEventListener("submit", (ev) => {
     ev.preventDefault();
