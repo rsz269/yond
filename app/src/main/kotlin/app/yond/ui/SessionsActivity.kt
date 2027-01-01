@@ -1,0 +1,158 @@
+package app.yond.ui
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import android.text.InputType
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import app.yond.R
+import app.yond.app
+import app.yond.core.ConnectionException
+import app.yond.core.RpcException
+import app.yond.core.Session
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+/** All conversations. */
+class SessionsActivity : Activity() {
+    private val backend get() = app.backend
+    private val adapter = SessionAdapter({ startActivity(ConversationActivity.intent(this, it)) }, ::confirmDelete)
+    private var watching: Job? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        show(R.layout.screen_sessions, list = R.id.list)
+        setTitle(R.string.sessions_title)
+        findViewById<RecyclerView>(R.id.list).let {
+            it.layoutManager = LinearLayoutManager(this)
+            it.setHasFixedSize(true)
+            it.itemAnimator = null
+            it.adapter = adapter
+        }
+        findViewById<View>(R.id.pair).setOnClickListener { openPairing() }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        watching = app.scope.launch {
+            combine(backend.server, backend.state, backend.sessions) { server, state, sessions -> Triple(server, state, sessions) }
+                .collect { (server, state, sessions) ->
+                    actionBar?.subtitle = if (server == null) null else connectionProblem(state) ?: server.name
+                    adapter.submitList(sessions.orEmpty())
+                    val empty = findViewById<TextView>(R.id.empty)
+                    empty.setText(if (server == null) R.string.not_paired else if (sessions == null) R.string.loading else R.string.sessions_empty)
+                    empty.visibility = if (sessions.isNullOrEmpty()) View.VISIBLE else View.GONE
+                    findViewById<View>(R.id.pair).visibility = if (server == null) View.VISIBLE else View.GONE
+                    invalidateOptionsMenu()
+                }
+        }
+        adapter.notifyDataSetChanged() // the times have changed
+    }
+
+    override fun onStop() {
+        super.onStop()
+        watching?.cancel()
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(Menu.NONE, MENU_NEW, Menu.NONE, R.string.new_session).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(Menu.NONE, MENU_PAIR, Menu.NONE, R.string.pair_title)
+        menu.add(Menu.NONE, MENU_UNPAIR, Menu.NONE, R.string.unpair)
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val paired = backend.server.value != null
+        menu.findItem(MENU_NEW).isVisible = paired
+        menu.findItem(MENU_UNPAIR).isVisible = paired
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            MENU_NEW -> chooseFolder()
+            MENU_PAIR -> openPairing()
+            MENU_UNPAIR -> confirmUnpair()
+            else -> return super.onOptionsItemSelected(item)
+        }
+        return true
+    }
+
+    private fun openPairing() = startActivity(Intent(this, PairActivity::class.java))
+
+    /** For a new conversation: one that was used before, or another. */
+    private fun chooseFolder() {
+        val folders = backend.sessions.value.orEmpty().map { it.cwd }.distinct().take(MAX_FOLDERS)
+        if (folders.isEmpty()) return enterFolder("")
+        AlertDialog.Builder(this)
+            .setTitle(R.string.folder_title)
+            .setItems(folders.toTypedArray()) { _, which -> begin(folders[which]) }
+            .setNeutralButton(R.string.folder_other) { _, _ -> enterFolder(folders[0]) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun enterFolder(suggestion: String) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(suggestion)
+            setSelection(suggestion.length)
+            setHint(R.string.folder_hint)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.folder_title)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ -> input.text.trim().toString().let { if (it.isNotEmpty()) begin(it) } }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun begin(folder: String) = startActivity(ConversationActivity.intent(this, folder))
+
+    private fun confirmDelete(session: Session) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.delete_title, session.title ?: session.cwd))
+            .setMessage(R.string.delete_message)
+            .setPositiveButton(R.string.delete) { _, _ -> delete(session) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun delete(session: Session) {
+        app.scope.launch {
+            val problem = try {
+                return@launch backend.delete(session.id)
+            } catch (e: ConnectionException) {
+                getString(reasonText(e.reason))
+            } catch (e: RpcException) {
+                e.message
+            }
+            Toast.makeText(applicationContext, problem, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun confirmUnpair() {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.unpair_title, backend.server.value?.name ?: return))
+            .setMessage(R.string.unpair_message)
+            .setPositiveButton(R.string.unpair) { _, _ -> backend.unpair() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private companion object {
+        const val MENU_NEW = 1
+        const val MENU_PAIR = 2
+        const val MENU_UNPAIR = 3
+        const val MAX_FOLDERS = 30
+    }
+}

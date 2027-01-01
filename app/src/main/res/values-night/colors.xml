@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="background">#0E0F13</color>
+    <color name="text">#E6E7EB</color>
+    <color name="dim">#9297A5</color>
     <color name="accent">#91A7FF</color>
-    <color name="user_message">#1C2030</color>
+    <color name="user_message">#232A45</color>
+    <color name="panel">#1A1C23</color>
+    <color name="added">#69DB7C</color>
+    <color name="removed">#FF8787</color>
+    <color name="warning">#FFC078</color>
 </resources>

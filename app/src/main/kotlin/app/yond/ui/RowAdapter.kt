@@ -1,0 +1,151 @@
+package app.yond.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Typeface
+import android.text.method.LinkMovementMethod
+import android.util.TypedValue
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.view.updatePaddingRelative
+import androidx.recyclerview.widget.RecyclerView
+import app.yond.Chat
+import app.yond.R
+import app.yond.Row
+import app.yond.core.Alignment
+import app.yond.core.Block
+
+/** Shows a [Chat]'s rows. Whoever uses it tells it what has changed. */
+class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holder>() {
+    override fun getItemCount() = chat.rows.size
+
+    override fun getItemViewType(position: Int) = when (val row = chat.rows[position]) {
+        is Row.Call -> R.layout.row_call
+        is Row.User -> R.layout.row_user
+        is Row.Note -> R.layout.row_text
+        is Row.Said -> if (row.block is Block.Code || row.block is Block.Table) R.layout.row_code else R.layout.row_text
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val holder = Holder(LayoutInflater.from(parent.context).inflate(viewType, parent, false))
+        fun row() = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let(chat.rows::getOrNull)
+        val views = listOfNotNull(holder.itemView, holder.text, holder.lines).distinct()
+        for (view in views) {
+            view.setOnLongClickListener { row()?.let { copy(view, it) } != null }
+            if (viewType == R.layout.row_call) view.setOnClickListener { (row() as? Row.Call)?.let(chat::toggle) }
+        }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(chat.rows[position], chat.rows.getOrNull(position - 1))
+
+    private fun copy(view: View, row: Row) {
+        val text = when (row) {
+            is Row.User -> row.text
+            is Row.Note -> row.text
+            is Row.Call -> (listOf(row.title) + row.lines.map { it.text }).joinToString("\n")
+            is Row.Said -> plain(row.block)
+        }
+        view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
+        Toast.makeText(view.context, R.string.copied, Toast.LENGTH_SHORT).show()
+    }
+
+    class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        val text: TextView = view.findViewById(R.id.text)
+        val lines: TextView? = view.findViewById(R.id.lines)
+        private val more: TextView? = view.findViewById(R.id.more)
+        private val context = view.context
+        private val density = context.resources.displayMetrics.density
+
+        private fun color(id: Int) = context.getColor(id)
+
+        fun bind(row: Row, before: Row?) {
+            when (row) {
+                is Row.User -> {
+                    text.text = row.text
+                    text.alpha = if (row.sending) 0.5f else 1f
+                }
+                is Row.Note -> {
+                    text.text = row.text
+                    look(13f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.removed else R.color.warning)
+                    place(0, 8)
+                }
+                is Row.Call -> bind(row)
+                is Row.Said -> bind(row, before)
+            }
+        }
+
+        private fun bind(row: Row.Call) {
+            text.text = row.title
+            text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.removed else if (row.state == Row.Call.State.GOING) R.color.warning else R.color.accent))
+            lines!!.visibility = if (row.lines.isEmpty()) View.GONE else View.VISIBLE
+            lines.text = styled(context, row.lines)
+            more!!.visibility = if (row.hidden > 0) View.VISIBLE else View.GONE
+            if (row.hidden > 0) more.text = context.resources.getQuantityString(R.plurals.more_lines, row.hidden, row.hidden)
+        }
+
+        private fun bind(row: Row.Said, before: Row?) {
+            val block = row.block
+            val place = block.place
+            val near = before is Row.Said && before.thought == row.thought && place.inList && before.block.place.inList
+            place(place.quotes * 12 + place.indent * 7, if (near) 3 else 8)
+            val color = if (row.thought || place.quotes > 0) R.color.dim else R.color.text
+            when (block) {
+                is Block.Paragraph -> {
+                    look(if (row.thought) 14f else 16f, color)
+                    text.text = styled(context, block.text, place.marker)
+                }
+                is Block.Heading -> {
+                    look(if (block.level == 1) 22f else if (block.level == 2) 19f else 16f, color, Typeface.DEFAULT_BOLD)
+                    text.text = styled(context, block.text, place.marker)
+                }
+                is Block.Rule -> {
+                    look(16f, R.color.dim)
+                    text.text = "———"
+                }
+                is Block.Code -> text.text = block.code
+                is Block.Table -> text.text = table(block)
+            }
+            // Only then, since it takes touches from the list.
+            if (itemView === text) text.movementMethod = if (hasLinks(text.text)) LinkMovementMethod.getInstance() else null
+        }
+
+        private fun look(size: Float, color: Int, typeface: Typeface = Typeface.DEFAULT) {
+            text.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+            text.setTextColor(color(color))
+            text.typeface = typeface
+        }
+
+        private fun place(indent: Int, above: Int) =
+            itemView.updatePaddingRelative(start = ((16 + minOf(indent, 120)) * density).toInt(), top = (above * density).toInt())
+    }
+
+    companion object {
+        fun plain(block: Block): String = when (block) {
+            is Block.Paragraph -> block.text.text
+            is Block.Heading -> block.text.text
+            is Block.Code -> block.code
+            is Block.Table -> table(block)
+            is Block.Rule -> "---"
+        }
+
+        /** In a font in which all characters are as wide. */
+        fun table(table: Block.Table): String {
+            val widths = table.alignments.indices.map { column -> table.rows.maxOf { it[column].text.length } }
+            val rows = table.rows.map { row ->
+                row.withIndex().joinToString("  ") { (column, cell) ->
+                    val space = widths[column] - cell.text.length
+                    when (table.alignments[column]) {
+                        Alignment.LEFT -> cell.text + " ".repeat(space)
+                        Alignment.CENTER -> " ".repeat(space / 2) + cell.text + " ".repeat(space - space / 2)
+                        Alignment.RIGHT -> " ".repeat(space) + cell.text
+                    }
+                }.trimEnd()
+            }
+            return (listOf(rows[0], widths.joinToString("  ") { "─".repeat(it) }) + rows.drop(1)).joinToString("\n")
+        }
+    }
+}

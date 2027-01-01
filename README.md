@@ -7,7 +7,7 @@ Talk to a coding agent on your computer from your phone or terminal.
 - **core/**, the client without a user interface, in Kotlin. Compiled to machine code for the
   command line and to Java bytecode for Android. Only connecting, TLS and SHA-1 are written twice.
 - **cli/**, a command line client.
-- **app/**, a native Android client. Its priorities, in order: low resource use, and fast rendering and
+- **app/**, a native Android client on top of `core`. Its priorities, in order: low resource use, and fast rendering and
   scrolling.
 
 # The command line client
@@ -44,47 +44,42 @@ Testing (run `uv sync` in `backend/` first; the real daemon takes part, with a f
 
 # The app
 
-The app does not use `core` yet. Its connection code was written for T3 Code, which this project no longer
-uses, and will be replaced; the sections on pairing and live testing below describe that old code. The
-conversation screens are skeletons: debug builds show sample data, release builds are empty.
+Pair with the QR code or link from `yondd pair`. Then: all conversations, live; what the agent says, does and
+asks, as it happens; new conversations in any folder. Hold a conversation to delete it, or anything in one to
+copy it. Tap a tool call to see all of it.
+
+Every conversation that has been opened is kept on the phone in full, until it is deleted or the phone is
+unpaired, so it opens at once and can be read offline. Only what is new comes over the network. Messages
+written offline are sent when there is a connection, but are lost if Android ends the app before that.
+
+`Backend` holds the connection and the list, `Chat` one open conversation, `Cache` the files (a line for each
+event), and `Transcript` turns a conversation into rows and tells which of them have changed. None of them
+knows Android. Every block of an answer is a row of its own, so that while text comes in only the last one is
+laid out again.
 
 ## Running
 
+    ./gradlew :app:assembleRelease   # app/build/outputs/apk/release/app-release.apk
     scripts/emulator.sh              # build, boot the emulator if needed, install, launch
     scripts/emulator.sh --release    # the same with the optimized build
     scripts/emulator.sh stop
 
-Needs JDK 17+, the Android command-line tools in `$ANDROID_HOME` (default `~/Android/Sdk`) and
-KVM. The first run downloads the emulator and a system image, and creates a virtual device
-named `yond`; allow several GB of disk space.
+Needs JDK 17+, the Android command-line tools in `$ANDROID_HOME` (default `~/Android/Sdk`) and, for the
+emulator, KVM. Its first run downloads the emulator and a system image, and creates a virtual device named
+`yond`; allow several GB of disk space. From the emulator, the computer is `10.0.2.2`.
 
 Judge performance only on release builds: debug builds are not optimized and are much slower.
 
 ## Testing
 
-    ./gradlew testDebugUnitTest      # fast, no device needed
-    scripts/test-live.sh             # the same protocol code against a real, throwaway T3 server
+    ./gradlew :app:testDebugUnitTest
 
-Logic stays free of Android classes, which are passed in from `App.kt`, so that it can be unit tested.
-
-## Pairing and connecting
-
-Run `t3 pair` on the computer where T3 runs, then paste the pairing URL into the app (menu, "Pair with
-a T3 server") or open the app link on the phone. In the emulator, replace the host with `10.0.2.2`.
-
-1. `GET /.well-known/t3/environment` says who the server is and which protocol it speaks.
-2. `POST /oauth/token` trades the one-time code for an access token bound to a key in the Android
-   Keystore (DPoP, RFC 9449). It lasts an hour and is renewed at the same address with the same key;
-   the pairing ends after 30 days without a renewal.
-3. `GET /ws` opens the WebSocket, and a `server.probe` call confirms that it works.
-
-The protocol is T3's own, read from its source at v0.1.18 (`packages/contracts`,
-`packages/client-runtime`). It has no compatibility promise beyond `orchestrationProtocolVersion`.
+No device needed. The tests run the real daemon with a fake agent. `ScreensTest` goes through the real screens
+with Robolectric, which runs Android's own code for them, and leaves pictures in `app/build/screens`.
 
 ## Keeping it light
 
-- The connection is open only while the app is on screen.
+- The connection is open only while the app is on screen, and a few seconds longer.
 - Classic Views and RecyclerView; no Compose, AppCompat or Material library.
-- Plain activities; the system handles back navigation.
-- `androidx.core`, `androidx.recyclerview` and OkHttp (for WebSockets) are the only direct dependencies. Weigh any addition by
-  what it does to release APK size and startup time.
+- Besides `core`, `androidx.core` and `androidx.recyclerview` are the only direct dependencies. Weigh any
+  addition by what it does to release APK size and startup time.

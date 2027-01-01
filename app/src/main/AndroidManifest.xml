@@ -3,8 +3,6 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Cleartext: T3 servers on a local network speak plain HTTP. The access token is useless without the
-         device key (see DeviceKey.kt), but the conversations themselves are readable on that network. -->
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -12,11 +10,10 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Yond"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/Theme.Yond">
 
         <activity
-            android:name=".ui.ThreadListActivity"
+            android:name=".ui.SessionsActivity"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -26,22 +23,24 @@
         </activity>
 
         <activity
-            android:name=".ui.ThreadActivity"
+            android:name=".ui.ConversationActivity"
             android:exported="false"
-            android:parentActivityName=".ui.ThreadListActivity" />
+            android:parentActivityName=".ui.SessionsActivity"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".ui.PairActivity"
             android:exported="true"
             android:label="@string/pair_title"
-            android:parentActivityName=".ui.ThreadListActivity"
+            android:launchMode="singleTop"
+            android:parentActivityName=".ui.SessionsActivity"
             android:windowSoftInputMode="adjustResize">
-            <!-- The "App link" that `t3 pair` prints. It only fills in the form; the user still confirms. -->
+            <!-- What `yondd pair` shows. It only fills in the form; the user still confirms. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="t3code" android:host="pair" />
+                <data android:scheme="yond" android:host="pair" />
             </intent-filter>
         </activity>
     </application>

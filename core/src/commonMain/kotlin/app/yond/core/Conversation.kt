@@ -70,7 +70,7 @@ class Step(val title: String, val status: Status) {
 }
 
 /** A conversation as it can be shown, put together from its [updates][Update]. Not thread safe. */
-class Conversation {
+class Conversation(cwd: String? = null) {
     private val list = ArrayList<Item>()
     private val calls = HashMap<String, ToolCall>()
     private val messageIds = HashSet<String>()
@@ -85,10 +85,13 @@ class Conversation {
         private set
 
     /** The folder the agent works in. */
-    var cwd: String? = null
+    var cwd: String? = cwd
         private set
     var running = false
-        private set
+        private set(value) {
+            if (field != value) touch(list.indexOfFirst { it is ToolCall && it.status <= ToolCall.Status.RUNNING })
+            field = value
+        }
     var lastSeq = 0L
         private set
 
@@ -98,6 +101,25 @@ class Conversation {
 
     /** The oldest request that waits for an answer. */
     val waiting: Permission? get() = list.firstNotNullOfOrNull { item -> (item as? Permission)?.takeIf { it.state == Permission.State.WAITING } }
+
+    private var touched = 0
+
+    private fun touch(index: Int) {
+        if (index in 0 until touched) touched = index
+    }
+
+    /** The first item that is new or may look different since the last call; the number of items if there is none. */
+    fun takeChanged(): Int = minOf(touched, list.size).also { touched = list.size }
+
+    /** What a tool call does. Agents may give paths from some other folder's point of view; from [cwd], they are shortest. */
+    fun title(call: ToolCall): String {
+        val paths = call.diffs.map { it.path }.ifEmpty { call.paths }.distinct()
+        if (call.kind != "edit" || paths.isEmpty()) return clean(call.title).ifBlank { call.kind }
+        val new = call.diffs.isNotEmpty() && call.diffs.all { it.old == null }
+        return (if (new) "Write " else "Edit ") + paths.joinToString { clean(relative(it)) }
+    }
+
+    fun relative(path: String): String = cwd?.let { if (path.startsWith("$it/")) path.removePrefix("$it/") else null } ?: path
 
     /** Whether the user's message with this id has arrived. */
     fun has(messageId: String) = messageId in messageIds
@@ -117,12 +139,14 @@ class Conversation {
             }
             is Update.Changed -> {
                 title = update.session.title
+                if (cwd != update.session.cwd) touch(0)
                 cwd = update.session.cwd
                 if (update.session.running) running = true
                 summary = update.session
             }
             Update.Reset -> {
                 list.clear()
+                touched = 0
                 calls.clear()
                 messageIds.clear()
                 plan = emptyList()
@@ -137,8 +161,11 @@ class Conversation {
             complete = true
             running = it.running
             if (it.pendingPermissions == 0) { // none is left, whether we were told what became of it or not
-                for (item in list) {
-                    if (item is Permission && item.state == Permission.State.WAITING && item.seq <= it.lastSeq) item.state = Permission.State.CANCELLED
+                list.forEachIndexed { i, item ->
+                    if (item is Permission && item.state == Permission.State.WAITING && item.seq <= it.lastSeq) {
+                        item.state = Permission.State.CANCELLED
+                        touch(i)
+                    }
                 }
             }
         }
@@ -165,7 +192,9 @@ class Conversation {
             }
             "_yond/permission_resolved" -> {
                 val id = data.text("requestId")
-                val request = list.lastOrNull { it is Permission && it.requestId == id } as? Permission ?: return
+                val index = list.indexOfLast { it is Permission && it.requestId == id }
+                val request = list.getOrNull(index) as? Permission ?: return
+                touch(index)
                 val chosen = data.obj("outcome").text("optionId")
                 request.answer = request.options.find { it.id == chosen }
                 request.state = if (chosen != null) Permission.State.ANSWERED else Permission.State.CANCELLED
@@ -184,6 +213,7 @@ class Conversation {
         // Ids only tell neighbours apart: agents reuse them for thoughts and answers.
         val last = (list.lastOrNull() as? Message)?.takeIf { it.role == role && it.messageId == id }
         (last ?: Message(role, id).also(list::add)).add(text)
+        touch(list.lastIndex)
     }
 
     private fun addCall(data: JsonObject) {
@@ -194,6 +224,7 @@ class Conversation {
         val id = data.text("toolCallId") ?: return
         val call = calls.getOrPut(id) { ToolCall().also(list::add) }
         fill(call, data)
+        touch(list.lastIndexOf(call))
     }
 
     /** Agents send what has changed, or everything again. */

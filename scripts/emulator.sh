@@ -89,7 +89,7 @@ case "$command" in
         "$ADB" -s "$SERIAL" install -r "app/build/outputs/apk/$variant/app-$variant.apk"
         id=app.yond
         [[ $variant == debug ]] && id+=.debug
-        "$ADB" -s "$SERIAL" shell am start -W -n "$id/app.yond.ui.ThreadListActivity"
+        "$ADB" -s "$SERIAL" shell am start -W -n "$id/app.yond.ui.SessionsActivity"
         ;;
     stop) if s=$(serial); then "$ADB" -s "$s" emu kill; else echo "not running"; fi ;;
     delete)

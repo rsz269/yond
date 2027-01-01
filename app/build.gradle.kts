@@ -28,6 +28,10 @@ android {
         }
     }
 
+    testOptions.unitTests.isIncludeAndroidResources = true
+
+    packaging.resources.excludes += listOf("DebugProbesKt.bin", "META-INF/*.version", "META-INF/**/*.kotlin_module", "kotlin/**")
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -38,9 +42,15 @@ android {
 dependencies {
     implementation("androidx.core:core:1.20.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
-    implementation("com.squareup.okhttp3:okhttp:5.5.1") // Android has no WebSocket client of its own
+    implementation(project(":core"))
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
-    testImplementation("org.json:json:20250517") // the SDK's copy is a stub in unit tests
+    testImplementation("org.robolectric:robolectric:4.18") // the screens, without a device
+}
+
+tasks.withType<Test>().configureEach {
+    // The tests run the real daemon, with a fake agent.
+    inputs.dir(rootProject.file("backend/src")).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("backend", rootProject.file("backend").path)
+    maxHeapSize = "1g"
 }

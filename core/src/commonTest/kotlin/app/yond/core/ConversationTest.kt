@@ -61,6 +61,36 @@ class ConversationTest {
         assertEquals(listOf("/p/b", null, 1, 0), listOf(b.path, b.old, b.added, b.removed))
     }
 
+    @Test fun tellsWhatChanged() {
+        fun call(id: String, status: String) = add("""{"sessionUpdate":"tool_call","toolCallId":"$id","status":"$status"}""")
+        changed(9, running = false)
+        assertEquals(0, conversation.takeChanged())
+        say("a")
+        assertEquals(0, conversation.takeChanged())
+        assertEquals(1, conversation.takeChanged())
+        call("x", "in_progress")
+        say("b")
+        assertEquals(1, conversation.takeChanged())
+        say("c")
+        assertEquals(2, conversation.takeChanged())
+        changed(9, running = true)
+        assertEquals(1, conversation.takeChanged()) // it no longer looks abandoned
+        call("x", "completed")
+        say("d")
+        assertEquals(1, conversation.takeChanged())
+        ask("r")
+        conversation.takeChanged()
+        changed(conversation.lastSeq, running = false)
+        assertEquals(3, conversation.takeChanged())
+        conversation.apply(Update.Reset)
+        assertEquals(0, conversation.takeChanged())
+    }
+
+    @Test fun summariesSurviveStorage() {
+        val session = Session("s", "/p", null, "2026", 5, true, 2)
+        assertEquals(session, Session.fromJson(session.toJson()))
+    }
+
     @Test fun plans() {
         add("""{"sessionUpdate":"tool_call","toolCallId":"c","name":"update_steps","rawInput":{"steps":[
             {"status":"done","title":"one"},{"status":"in_progress","title":"two"},{"status":"pending","title":"three"}]}}""")

@@ -1,6 +1,9 @@
 package app.yond.core
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /** What a list of conversations shows of one. */
 data class Session(
@@ -12,7 +15,20 @@ data class Session(
     val running: Boolean,
     val pendingPermissions: Int,
 ) {
-    internal companion object {
+    fun toJson(): JsonObject = buildJsonObject {
+        put("sessionId", id)
+        put("cwd", cwd)
+        put("title", title)
+        put("updatedAt", updatedAt)
+        putJsonObject("_meta") {
+            put("lastSeq", lastSeq)
+            put("running", running)
+            put("pendingPermissions", pendingPermissions)
+        }
+    }
+
+    companion object {
+        /** As the daemon describes it, and as [toJson] does. Null if [json] is something else. */
         fun fromJson(json: JsonObject?): Session? {
             val meta = json.obj("_meta")
             return Session(

@@ -1,0 +1,171 @@
+package app.yond
+
+import app.yond.core.Block
+import app.yond.core.Conversation
+import app.yond.core.Diff
+import app.yond.core.Ending
+import app.yond.core.Message
+import app.yond.core.Permission
+import app.yond.core.ToolCall
+import app.yond.core.clean
+
+/** What a conversation's list shows, each about as much as fits on a screen. Equal rows look the same. */
+sealed interface Row {
+    data class User(val text: String, val sending: Boolean) : Row
+
+    /** A block of what the agent says or, if [thought], thinks. */
+    data class Said(val block: Block, val thought: Boolean) : Row
+
+    /** A tool call, the [item]th of the conversation. Another tap shows [hidden] more lines, or less if [expanded]. */
+    data class Call(
+        val item: Int, val title: String, val state: State, val lines: List<Line>, val hidden: Int, val expanded: Boolean,
+    ) : Row {
+        enum class State { GOING, DONE, FAILED }
+    }
+
+    /** Something that happened. */
+    data class Note(val text: String, val kind: Kind) : Row {
+        enum class Kind { ALLOWED, REFUSED, STOPPED, ERROR }
+    }
+}
+
+data class Line(val text: String, val kind: Kind) {
+    enum class Kind { PLAIN, DIM, ADDED, REMOVED }
+}
+
+/** All that the user should know before they answer. */
+class Question(val title: String, val command: String?, val lines: List<Line>)
+
+/** From row [start] on, [removed] have been replaced by [inserted]. */
+data class Change(val start: Int, val removed: Int, val inserted: Int)
+
+/** Turns a conversation into rows, and again only what has changed of it. */
+class Transcript(private val conversation: Conversation) {
+    private val list = ArrayList<Row>()
+    private val starts = ArrayList<Int>() // the first row of each item
+    private var end = 0 // of the items' rows; those of messages on their way follow
+    private val expanded = HashSet<Int>()
+
+    val rows: List<Row> get() = list
+
+    fun update(outgoing: List<String>): Change? = rebuild(conversation.takeChanged(), outgoing.map { Row.User(clean(it), sending = true) })
+
+    fun toggle(item: Int): Change? {
+        if (!expanded.remove(item)) expanded += item
+        return rebuild(item, list.subList(end, list.size).toList())
+    }
+
+    private fun rebuild(from: Int, outgoing: List<Row>): Change? {
+        val start = starts.getOrElse(from) { end }
+        while (starts.size > from) starts.removeAt(starts.lastIndex)
+        val new = ArrayList<Row>()
+        for (i in from until conversation.items.size) {
+            starts += start + new.size
+            new += rows(i)
+        }
+        end = start + new.size
+        new += outgoing
+
+        val old = list.subList(start, list.size)
+        val shorter = minOf(old.size, new.size)
+        var head = 0
+        while (head < shorter && old[head] == new[head]) head++
+        var tail = 0
+        while (tail < shorter - head && old[old.lastIndex - tail] == new[new.lastIndex - tail]) tail++
+        val change = Change(start + head, old.size - head - tail, new.size - head - tail)
+        old.clear()
+        list += new
+        return change.takeIf { it.removed + it.inserted > 0 }
+    }
+
+    private fun rows(index: Int): List<Row> = when (val item = conversation.items[index]) {
+        is Message ->
+            if (item.role == Message.Role.USER) listOf(Row.User(clean(item.text).trim('\n'), sending = false)).filter { it.text.isNotBlank() }
+            else item.blocks.flatMap(::split).map { Row.Said(it, item.role == Message.Role.THOUGHT) }
+        is ToolCall -> listOf(call(index, item))
+        is Permission -> listOfNotNull(answer(item))
+        is Ending -> listOf(
+            when (item.reason) {
+                "cancelled" -> Row.Note("Stopped.", Row.Note.Kind.STOPPED)
+                "interrupted" -> Row.Note("The agent was interrupted. Send a message to go on.", Row.Note.Kind.STOPPED)
+                else -> Row.Note(clean("The agent stopped: ${item.error ?: item.reason.replace('_', ' ')}"), Row.Note.Kind.ERROR)
+            },
+        )
+    }
+
+    /** A view for thousands of lines would be slow. */
+    private fun split(block: Block): List<Block> {
+        if (block !is Block.Code || block.code.length < MAX_CODE) return listOf(block)
+        return block.code.split("\n").chunked(CODE_LINES) { block.copy(place = block.place.copy(marker = null), code = it.joinToString("\n")) }
+    }
+
+    private fun answer(request: Permission): Row? {
+        val title = conversation.title(request.call)
+        return when (request.state) {
+            Permission.State.WAITING -> null // it is asked elsewhere
+            Permission.State.CANCELLED -> Row.Note("Not answered: $title", Row.Note.Kind.STOPPED)
+            Permission.State.ANSWERED -> Row.Note(
+                request.answer?.let { clean(it.name) + ": " }.orEmpty() + title,
+                if (request.answer?.allows == false) Row.Note.Kind.REFUSED else Row.Note.Kind.ALLOWED,
+            )
+        }
+    }
+
+    private fun call(index: Int, call: ToolCall): Row {
+        val state = when {
+            call.status == ToolCall.Status.FAILED || (call.exitCode ?: 0) != 0 -> Row.Call.State.FAILED
+            conversation.running && call.status != ToolCall.Status.DONE -> Row.Call.State.GOING
+            else -> Row.Call.State.DONE
+        }
+        val output = clean(call.output).trimEnd().ifEmpty { null }?.split("\n").orEmpty().map { Line(it, Line.Kind.DIM) }
+        val diffs = diffs(call.diffs)
+        val all = diffs + output
+        val open = index in expanded
+        val result = call.exitCode?.takeIf { it != 0 }?.let { " (exit code $it)" } ?: changes(call.diffs)
+        // Of an edit, the beginning; of output, the end tells most.
+        val shown = when {
+            open -> all.take(MAX_LINES)
+            diffs.isNotEmpty() -> all.take(CHANGE_LINES)
+            else -> all.takeLast(OUTPUT_LINES)
+        }
+        return Row.Call(index, conversation.title(call) + result, state, shown.map(::shorten), all.size - shown.size, open)
+    }
+
+    fun question(request: Permission): Question {
+        val command = request.call.command?.takeIf { it != request.call.title }?.let(::clean)
+        return Question(conversation.title(request.call) + changes(request.call.diffs), command, diffs(request.call.diffs))
+    }
+
+    private fun changes(diffs: List<Diff>): String {
+        val added = diffs.sumOf { it.added }
+        val removed = diffs.sumOf { it.removed }
+        return (if (added > 0) " +$added" else "") + (if (removed > 0) " -$removed" else "")
+    }
+
+    private fun diffs(diffs: List<Diff>): List<Line> = diffs.flatMap { diff ->
+        val hunks = diff.hunks()
+        val digits = hunks.lastOrNull()?.maxOf { it.number }.toString().length
+        val lines = hunks.flatMapIndexed { i, hunk ->
+            (if (i > 0) listOf(Line("⋯", Line.Kind.DIM)) else emptyList()) + hunk.map { line ->
+                val (sign, kind) = when (line.kind) {
+                    Diff.Kind.SAME -> " " to Line.Kind.DIM
+                    Diff.Kind.REMOVED -> "-" to Line.Kind.REMOVED
+                    Diff.Kind.ADDED -> "+" to Line.Kind.ADDED
+                }
+                Line("${line.number.toString().padStart(digits)} $sign ${clean(line.text)}", kind)
+            }
+        }
+        (if (diffs.size > 1) listOf(Line(clean(conversation.relative(diff.path)), Line.Kind.PLAIN)) else emptyList()) + lines
+    }
+
+    private fun shorten(line: Line) = if (line.text.length <= MAX_WIDTH) line else line.copy(text = line.text.take(MAX_WIDTH) + "…")
+
+    private companion object {
+        const val OUTPUT_LINES = 4
+        const val CHANGE_LINES = 12
+        const val MAX_LINES = 500
+        const val MAX_WIDTH = 1_000
+        const val MAX_CODE = 4_000
+        const val CODE_LINES = 60
+    }
+}

@@ -97,7 +97,7 @@ class Transcript(private val conversation: Conversation) {
         }
         is ToolCall -> call(item, width)
         is Permission -> {
-            val title = title(item.call)
+            val title = conversation.title(item.call)
             val answer = item.answer
             when {
                 answer == null -> listOf(Row(shorten("? Not answered: $title", width), DIM))
@@ -112,21 +112,11 @@ class Transcript(private val conversation: Conversation) {
         }
     }
 
-    /** Agents may give paths from some other folder's point of view; from the one they work in, they are shortest. */
-    private fun title(call: ToolCall): String {
-        val paths = call.diffs.map { it.path }.ifEmpty { call.paths }.distinct()
-        if (call.kind != "edit" || paths.isEmpty()) return clean(call.title).ifBlank { call.kind }
-        val new = call.diffs.isNotEmpty() && call.diffs.all { it.old == null }
-        return (if (new) "Write " else "Edit ") + paths.joinToString { clean(relative(it)) }
-    }
-
-    private fun relative(path: String) = conversation.cwd?.let { if (path.startsWith("$it/")) path.removePrefix("$it/") else null } ?: path
-
     private fun call(call: ToolCall, width: Int): List<Row> {
         val failed = call.status == ToolCall.Status.FAILED || (call.exitCode ?: 0) != 0
         val going = conversation.running && (call.status == ToolCall.Status.PENDING || call.status == ToolCall.Status.RUNNING)
         val result = call.exitCode?.takeIf { it != 0 }?.let { " (exit code $it)" } ?: changes(call.diffs)
-        val head = Row(shorten((if (going) "○ " else "● ") + title(call), width - result.length) + result, if (failed) RED else CYAN)
+        val head = Row(shorten((if (going) "○ " else "● ") + conversation.title(call), width - result.length) + result, if (failed) RED else CYAN)
         val output = clean(call.output).trimEnd().ifEmpty { null }?.split("\n").orEmpty()
         val shown = if (output.size > OUTPUT_ROWS + 1) output.takeLast(OUTPUT_ROWS) else output // the end tells most
         val skipped = output.size - shown.size
@@ -142,7 +132,7 @@ class Transcript(private val conversation: Conversation) {
     }
 
     private fun diffs(diffs: List<Diff>, width: Int, limit: Int) = diffs.flatMap { diff ->
-        val name = if (diffs.size > 1) listOf(Row(shorten("  " + clean(relative(diff.path)), width), BOLD)) else emptyList()
+        val name = if (diffs.size > 1) listOf(Row(shorten("  " + clean(conversation.relative(diff.path)), width), BOLD)) else emptyList()
         name + diff(diff, width, limit)
     }
 
@@ -170,7 +160,7 @@ class Transcript(private val conversation: Conversation) {
     fun question(request: Permission, width: Int): List<Row> {
         val call = request.call
         val command = call.command?.takeIf { it != call.title }
-        return wrap(title(call) + changes(call.diffs), width, "? ", "  ", BOLD + YELLOW) +
+        return wrap(conversation.title(call) + changes(call.diffs), width, "? ", "  ", BOLD + YELLOW) +
             (command?.let { wrap(clean(it), width, "  $ ", "    ") } ?: emptyList()) +
             diffs(call.diffs, width, QUESTION_ROWS) +
             wrap(request.options.withIndex().joinToString("   ") { (i, option) -> "${i + 1} ${clean(option.name)}" }, width, "  ", style = BOLD)

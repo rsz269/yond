@@ -1,0 +1,186 @@
+package app.yond
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import app.yond.ui.ConversationActivity
+import app.yond.ui.PairActivity
+import app.yond.ui.SessionsActivity
+import java.io.File
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+
+/** The screens, as Android itself lays them out and draws them, with the real daemon behind. Pictures go to build/screens. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = "w400dp-h800dp-xhdpi")
+class ScreensTest {
+    private val daemon = Daemon()
+    private val open = ArrayList<ActivityController<out Activity>>()
+
+    @After fun stop() {
+        for (each in open.reversed()) each.pause().stop().destroy()
+        daemon.close()
+    }
+
+    private fun until(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 15_000_000_000
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) return
+            if (System.nanoTime() > deadline) throw AssertionError("not in time: $what\n" + open.joinToString("\n---\n") { texts(it.get()) })
+            Thread.sleep(5)
+        }
+    }
+
+    private fun <A : Activity> start(type: Class<A>, intent: Intent? = null): A {
+        open.lastOrNull()?.pause()
+        val started = Robolectric.buildActivity(type, intent).also { open += it }.setup()
+        open.getOrNull(open.size - 2)?.stop()
+        return started.get()
+    }
+
+    private fun views(view: View): List<View> =
+        if (view.visibility != View.VISIBLE) emptyList() else listOf(view) + ((view as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { views(group.getChildAt(it)) } } ?: emptyList())
+    private fun texts(activity: Activity) = views(activity.window.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text }
+    private fun shows(activity: Activity, text: String) = until(text) { text in texts(activity) }
+    private fun tap(activity: Activity, text: String) =
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().last { text in it.text }.let { view -> generateSequence<View>(view) { it.parent as? View }.first { it.hasOnClickListeners() }.performClick() })
+    private fun type(activity: Activity, text: String) {
+        activity.findViewById<EditText>(R.id.input).setText(text)
+        activity.findViewById<View>(R.id.send).performClick()
+    }
+
+    private fun picture(activity: Activity, name: String) {
+        shadowOf(Looper.getMainLooper()).idle()
+        val view = activity.window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        File("build/screens").apply { mkdirs() }.resolve("$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    private fun pairByLink(): SessionsActivity {
+        val link = daemon.link()
+        val uri = "yond://pair?host=${link.host}:${link.port}&code=${link.code}&fp=${link.fingerprint}"
+        val pairing = start(PairActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
+        shows(pairing, "This link is for 127.0.0.1")
+        picture(pairing, "pair")
+        pairing.findViewById<View>(R.id.pair).performClick()
+        until("pairing") { pairing.isFinishing }
+        return start(SessionsActivity::class.java)
+    }
+
+    private fun follow(activity: Activity): Intent = shadowOf(activity).nextStartedActivity
+
+    @Test fun fromPairingToAnAnswer() {
+        val first = start(SessionsActivity::class.java)
+        shows(first, "Talk to the coding agent")
+        picture(first, "unpaired")
+        daemon.start()
+        val sessions = pairByLink()
+        shows(sessions, "No conversations yet")
+
+        // With nothing to choose from, a folder has to be typed.
+        shadowOf(sessions).clickMenuItem(1)
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        views(dialog.window!!.decorView).filterIsInstance<EditText>().single().setText(daemon.project.path)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val conversation = start(ConversationActivity::class.java, follow(sessions))
+        shows(conversation, "What should the agent do?")
+
+        type(conversation, "work")
+        shows(conversation, "Step 1 of 2: Look")
+        shows(conversation, "Deny")
+        picture(conversation, "question")
+        tap(conversation, "Allow")
+        shows(conversation, "All done.")
+        until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
+        for (text in listOf("work", "Hmm.", "cat a.txt", "one\ntwo", "Allow: cat a.txt", "Edit /p/a.txt +1 -1", "2 + 2")) assertTrue(text, text in texts(conversation))
+        picture(conversation, "work")
+        assertEquals("", conversation.findViewById<EditText>(R.id.input).text.toString())
+
+        // Turning the phone keeps it all.
+        open.last().recreate()
+        val turned = open.last().get()
+        shows(turned, "All done.")
+
+        open.last().pause().stop().destroy()
+        open.removeAt(open.lastIndex)
+        open.last().restart().start().resume()
+        shows(sessions, "A title")
+        picture(sessions, "sessions")
+        tap(sessions, "A title")
+        daemon.stop()
+        val again = start(ConversationActivity::class.java, follow(sessions))
+        shows(again, "All done.")
+        until("offline") { "Cannot reach" in again.actionBar!!.subtitle }
+    }
+
+    @Test fun markdown() = showMarkdown("markdown")
+
+    @Test @Config(qualifiers = "+night") fun markdownAtNight() = showMarkdown("markdown-night")
+
+    private fun showMarkdown(name: String) {
+        daemon.start()
+        pairByLink()
+        val intent = ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path)
+        val conversation = start(ConversationActivity::class.java, intent)
+        type(conversation, MARKDOWN)
+        shows(conversation, "────") // the table, in the answer
+        until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
+        val list = conversation.findViewById<RecyclerView>(R.id.list)
+        until("the end in view") { !list.canScrollVertically(1) }
+        picture(conversation, name)
+        type(conversation, "wait")
+        until("an answer to scroll to") { "waiting" in texts(conversation) && !list.canScrollVertically(1) }
+        conversation.findViewById<View>(R.id.stop).performClick()
+        shows(conversation, "Stopped.")
+    }
+
+    private companion object {
+        val MARKDOWN = """
+
+
+## What I changed
+
+The **retry loop** in `client.kt` gave up *too early*. See [the docs](https://kotlinlang.org/docs/flow.html).
+
+1. Wait before each try:
+   - first 1 s, which is enough when the phone only switches networks
+   - then twice as long
+2. Stop after ~~5~~ **8** tries
+
+```kotlin
+val wait = minOf(30, 1 shl tries)
+delay(wait.seconds) // a long line that does not fit on the screen of a phone
+```
+
+| Case | Before | After |
+|---|--:|--:|
+| Wi-Fi lost | 5 s | 30 s |
+| `offline` | 1 s | 2 s |
+
+> Not tested on a phone yet.""".trimEnd()
+    }
+}

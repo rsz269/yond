@@ -36,14 +36,15 @@ class Client(
 
     private class Link(val state: State, val socket: RpcSocket? = null)
 
-    /** What a follower receives: updates, and the end of each connection. */
+    /** What a follower or watcher receives: updates, and the end of each connection. */
     private sealed interface Delivery {
-        class Of(val update: Update) : Delivery
+        class Of(val id: String, val update: Update) : Delivery
         class Lost(val socket: RpcSocket) : Delivery
     }
 
     private val link = MutableStateFlow(Link(State.Connecting))
     private val followers = MutableStateFlow(emptyMap<String, Channel<Delivery>>())
+    private val watchers = MutableStateFlow(emptyList<Channel<Delivery>>())
     private val job = scope.launch { stayConnected() }
 
     val state: Flow<State> = link.map { it.state }.distinctUntilChanged()
@@ -51,7 +52,45 @@ class Client(
     fun close() = job.cancel()
 
     suspend fun sessions(): List<Session> =
-        socket().call("session/list").list("sessions").orEmpty().mapNotNull { Session.fromJson(it as? JsonObject) }
+        socket().call("session/list").sessions()
+
+    private fun JsonObject.sessions() = list("sessions").orEmpty().mapNotNull { Session.fromJson(it as? JsonObject) }
+
+    /** All conversations, the latest first, and again whenever something about one changes, across lost connections. */
+    fun watchSessions(): Flow<List<Session>> = flow {
+        val deliveries = Channel<Delivery>(Channel.UNLIMITED)
+        watchers.update { it + deliveries }
+        var socket: RpcSocket? = null
+        try {
+            while (true) {
+                socket = socket(otherThan = socket)
+                val known = try {
+                    socket.call("session/list").sessions().associateByTo(HashMap()) { it.id }
+                } catch (_: ConnectionException) {
+                    continue
+                }
+                var changed = true
+                while (true) {
+                    val delivery = deliveries.tryReceive().getOrNull() ?: run {
+                        if (changed) emit(known.values.sortedByDescending { it.updatedAt })
+                        changed = false
+                        deliveries.receive()
+                    }
+                    if (delivery is Delivery.Lost && delivery.socket === socket) break
+                    if (delivery !is Delivery.Of) continue
+                    val session = (delivery.update as? Update.Changed)?.session
+                    if (session == null) {
+                        known.remove(delivery.id)
+                    } else if (session.lastSeq >= (known[session.id]?.lastSeq ?: 0)) { // or it is from before the list
+                        known[session.id] = session
+                    }
+                    changed = true
+                }
+            }
+        } finally {
+            watchers.update { it - deliveries }
+        }
+    }
 
     /** Starts a conversation in a folder on the daemon's computer. */
     suspend fun newSession(cwd: String): Session {
@@ -131,6 +170,16 @@ class Client(
         socket.call("session/cancel", params(id))
     }
 
+    /** Deletes the daemon's record. The agent may keep its own. */
+    suspend fun delete(id: String) {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        try {
+            socket.call("_yond/session/delete", params(id))
+        } catch (e: RpcException) {
+            if (e.code != NOT_FOUND) throw e
+        }
+    }
+
     /** Does nothing if the request has been answered already. */
     suspend fun answer(id: String, requestId: String, optionId: String) {
         val params = params(id) {
@@ -163,7 +212,7 @@ class Client(
             }
             val final = reason == Reason.NOT_PAIRED || reason == Reason.WRONG_CERTIFICATE
             link.value = Link(State.Offline(reason, final))
-            if (socket != null) followers.value.values.forEach { it.trySend(Delivery.Lost(socket)) }
+            if (socket != null) (followers.value.values + watchers.value).forEach { it.trySend(Delivery.Lost(socket)) }
             if (final) return
             delay(retryDelaysMs[minOf(failures++, retryDelaysMs.lastIndex)])
         }
@@ -173,13 +222,15 @@ class Client(
         val (id, update) = when (method) {
             "session/update" -> {
                 val data = params.obj("update") ?: return
-                params.text("sessionId") to Update.Event(params.obj("_meta").long("seq") ?: return, data)
+                (params.text("sessionId") ?: return) to Update.Event(params.obj("_meta").long("seq") ?: return, data)
             }
             "_yond/session/changed" -> Session.fromJson(params.obj("session"))?.let { it.id to Update.Changed(it) } ?: return
-            "_yond/session/deleted" -> params.text("sessionId") to Update.Deleted
+            "_yond/session/deleted" -> (params.text("sessionId") ?: return) to Update.Deleted
             else -> return
         }
-        followers.value[id]?.trySend(Delivery.Of(update))
+        val delivery = Delivery.Of(id, update)
+        followers.value[id]?.trySend(delivery)
+        if (update !is Update.Event) watchers.value.forEach { it.trySend(delivery) }
     }
 
     /** The connection, once there is one. */

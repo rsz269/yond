@@ -1,0 +1,185 @@
+package app.yond.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import app.yond.Change
+import app.yond.Chat
+import app.yond.R
+import app.yond.app
+import app.yond.core.Session
+import app.yond.core.Step
+import app.yond.core.clean
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/** One conversation. */
+class ConversationActivity : Activity(), Chat.Listener {
+    private lateinit var chat: Chat
+    private lateinit var adapter: RowAdapter
+    private lateinit var list: RecyclerView
+    private lateinit var input: EditText
+    private var watching: Job? = null
+    private var asked: String? = null // the request whose question is shown
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (app.backend.server.value == null) return finish() // unpaired since
+        show(R.layout.screen_conversation)
+        actionBar?.setDisplayHomeAsUpEnabled(true)
+        val cwd = intent.getStringExtra(EXTRA_CWD).orEmpty()
+        chat = lastNonConfigurationInstance as Chat? ?: app.backend.chat(savedInstanceState?.getString(EXTRA_ID) ?: intent.getStringExtra(EXTRA_ID), cwd)
+
+        adapter = RowAdapter(chat)
+        list = findViewById(R.id.list)
+        list.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true } // open at the end
+        list.setHasFixedSize(true)
+        list.itemAnimator = null // no cross-fade on every change while an answer comes in
+        list.adapter = adapter
+        list.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top < oldBottom - oldTop && following) toEnd() // the keyboard, or a question
+        }
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) { if (dy != 0) following = !view.canScrollVertically(1) }
+        })
+
+        input = findViewById(R.id.input)
+        findViewById<View>(R.id.send).setOnClickListener {
+            val text = input.text.toString()
+            if (text.isBlank()) return@setOnClickListener
+            input.text.clear()
+            following = true
+            chat.send(text)
+        }
+        findViewById<View>(R.id.stop).setOnClickListener { chat.stop() }
+        findViewById<View>(R.id.error).setOnClickListener {
+            chat.clearError()
+            onStatus()
+        }
+    }
+
+    /** Whether to keep the end in view. */
+    private var following = true
+
+    override fun onStart() {
+        super.onStart()
+        if (isFinishing) return
+        adapter.notifyDataSetChanged() // whatever has changed while nobody listened
+        chat.listener = this
+        watching = app.scope.launch { app.backend.state.collect { onStatus() } }
+        onStatus()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        watching?.cancel()
+        if (::chat.isInitialized && chat.listener === this) chat.listener = null
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRetainNonConfigurationInstance(): Any? = if (::chat.isInitialized) chat else null
+
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        if (::chat.isInitialized) state.putString(EXTRA_ID, chat.id)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::chat.isInitialized && !isChangingConfigurations) chat.release()
+    }
+
+    override fun onNavigateUp(): Boolean {
+        finish()
+        return true
+    }
+
+    override fun onRows(change: Change) {
+        val kept = minOf(change.removed, change.inserted)
+        if (kept > 0) adapter.notifyItemRangeChanged(change.start, kept)
+        if (change.inserted > kept) adapter.notifyItemRangeInserted(change.start + kept, change.inserted - kept)
+        if (change.removed > kept) adapter.notifyItemRangeRemoved(change.start + kept, change.removed - kept)
+        if (following) toEnd()
+    }
+
+    private fun toEnd() {
+        // Once the changes are laid out; scrolling to the last row would show its beginning.
+        list.post { list.scrollBy(0, Int.MAX_VALUE / 4) }
+    }
+
+    override fun onStatus() {
+        if (chat.isDeleted) return finish()
+        val cwd = intent.getStringExtra(EXTRA_CWD).orEmpty()
+        title = clean(chat.title ?: intent.getStringExtra(EXTRA_TITLE) ?: getString(R.string.new_session))
+        actionBar?.subtitle = connectionProblem(app.backend.state.value)
+            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else clean(cwd.trimEnd('/').substringAfterLast('/'))
+        findViewById<TextView>(R.id.empty).let {
+            it.visibility = if (chat.rows.isEmpty()) View.VISIBLE else View.GONE
+            it.setText(if (chat.loading) R.string.loading else R.string.conversation_empty)
+        }
+        findViewById<View>(R.id.stop).visibility = if (chat.running) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.error).showIf(chat.error?.let(::clean))
+        findViewById<TextView>(R.id.plan).showIf(plan(chat.plan))
+        chat.takeReturned()?.let { input.setText(listOf(it, input.text.toString()).filter(String::isNotBlank).joinToString("\n\n")) }
+        showQuestion()
+    }
+
+    private fun TextView.showIf(text: String?) {
+        if (text != null && text != this.text.toString()) this.text = text
+        visibility = if (text != null) View.VISIBLE else View.GONE
+    }
+
+    private fun plan(steps: List<Step>): String? {
+        val current = steps.firstOrNull { it.status == Step.Status.RUNNING } ?: steps.firstOrNull { it.status == Step.Status.WAITING } ?: return null
+        return getString(R.string.plan, steps.indexOf(current) + 1, steps.size, clean(current.title))
+    }
+
+    private fun showQuestion() {
+        val question = chat.question
+        if (question?.requestId == asked) return
+        asked = question?.requestId
+        val panel = findViewById<View>(R.id.question)
+        panel.visibility = if (question != null) View.VISIBLE else View.GONE
+        if (question == null) return
+        val about = chat.describe(question)
+        findViewById<TextView>(R.id.question_title).text = about.title
+        findViewById<TextView>(R.id.question_command).showIf(about.command)
+        findViewById<TextView>(R.id.question_lines).let {
+            it.text = styled(this, about.lines)
+            it.visibility = if (about.lines.isEmpty()) View.GONE else View.VISIBLE
+        }
+        findViewById<ScrollView>(R.id.question_about).scrollTo(0, 0)
+        val options = findViewById<LinearLayout>(R.id.question_options)
+        options.removeAllViews()
+        for (option in question.options) {
+            val button = layoutInflater.inflate(R.layout.button_option, options, false) as Button
+            button.text = clean(option.name)
+            button.filterTouchesWhenObscured = true // another app could cover what it is about
+            button.setOnClickListener { chat.answer(question, option) }
+            options.addView(button, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    companion object {
+        private const val EXTRA_ID = "id"
+        private const val EXTRA_TITLE = "title"
+        private const val EXTRA_CWD = "cwd"
+
+        /** Takes the title along, so that it is right from the first frame. */
+        fun intent(context: Context, session: Session): Intent =
+            intent(context, session.cwd).putExtra(EXTRA_ID, session.id).putExtra(EXTRA_TITLE, session.title)
+
+        /** For a new one in a folder. */
+        fun intent(context: Context, cwd: String): Intent = Intent(context, ConversationActivity::class.java).putExtra(EXTRA_CWD, cwd)
+    }
+}

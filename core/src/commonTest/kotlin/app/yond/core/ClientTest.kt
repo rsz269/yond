@@ -8,6 +8,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
@@ -54,6 +55,35 @@ class ClientTest {
 
     private suspend fun seqs(client: Client, until: Long) =
         client.follow("s1").takeWhile { it !is Update.Event || it.seq < until }.toList().filterIsInstance<Update.Event>().map { it.seq }
+
+    @Test fun watchesSessionsAcrossConnections() = test(
+        { _, _, answer ->
+            send("""{"method":"_yond/session/changed","params":{"session":${session(3, running = true)}}}""") // older than the list
+            answer(""""result":{"sessions":[${session(7)}]}""")
+            send("""{"method":"_yond/session/changed","params":{"session":${session(8, running = true)}}}""")
+            send("""{"method":"_yond/session/changed","params":{"session":${session(1).replace("s1", "s2").replace("2026", "2027")}}}""")
+            send("""{"method":"_yond/session/deleted","params":{"sessionId":"s1"}}""")
+            hangUp()
+        },
+        { _, _, answer -> answer(""""result":{"sessions":[${session(9)}]}""") },
+    ) { client ->
+        val seen = client.watchSessions().map { list -> list.map { "${it.id} ${it.lastSeq}" } }
+        val all = ArrayList<List<String>>()
+        seen.first { all += it; it == listOf("s1 9") }
+        // How much comes at once varies, but not what comes of it.
+        val possible = listOf(listOf("s1 7"), listOf("s1 8"), listOf("s2 1", "s1 8"), listOf("s2 1"), listOf("s1 9"))
+        assertEquals(all, possible.filter { it in all })
+    }
+
+    @Test fun deletes() = test({ method, params, answer ->
+        if (params.text("sessionId") == "gone") answer(""""error":{"code":-32002,"message":"no"}""") else answer(""""result":{}""")
+        assertEquals("_yond/session/delete", method)
+    }) { client ->
+        client.state.first { it is Client.State.Connected }
+        client.delete("s1")
+        client.delete("gone")
+        assertEquals(2, calls.size)
+    }
 
     @Test fun listsSessions() = test({ _, _, answer -> answer(""""result":{"sessions":[${session(7, running = true)},{"broken":1}]}""") }) { client ->
         assertEquals(listOf(Session("s1", "/p", "T", "2026-01-01T00:00:00Z", 7, true, 0)), client.sessions())

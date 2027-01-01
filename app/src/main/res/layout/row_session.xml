@@ -13,17 +13,17 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:maxLines="1"
-        android:textColor="?android:attr/textColorPrimary"
+        android:textColor="@color/text"
         android:textSize="16sp" />
 
     <TextView
-        android:id="@+id/project"
+        android:id="@+id/folder"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:textColor="?android:attr/textColorSecondary"
+        android:ellipsize="start"
+        android:singleLine="true"
+        android:textColor="@color/dim"
         android:textSize="14sp" />
 
     <TextView
@@ -33,6 +33,6 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:textColor="?android:attr/textColorSecondary"
+        android:textColor="@color/dim"
         android:textSize="13sp" />
 </LinearLayout>

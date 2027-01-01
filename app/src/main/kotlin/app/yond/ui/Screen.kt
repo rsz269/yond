@@ -1,0 +1,42 @@
+package app.yond.ui
+
+import android.app.Activity
+import android.view.View
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import app.yond.R
+import app.yond.app
+import app.yond.core.Client
+import app.yond.core.ConnectionException.Reason
+
+/** Shows a layout edge to edge, with its toolbar. [list], if given, scrolls behind the navigation bar; all else stays clear of the system's bars. */
+fun Activity.show(layout: Int, list: Int = 0) {
+    WindowCompat.enableEdgeToEdge(window)
+    setContentView(layout)
+    setActionBar(findViewById(R.id.toolbar))
+    val under = if (list != 0) findViewById<View>(list) else null
+    ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { root, insets ->
+        val bars = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
+        )
+        root.updatePadding(bars.left, bars.top, bars.right, if (under == null) bars.bottom else 0)
+        under?.updatePadding(bottom = bars.bottom)
+        WindowInsetsCompat.CONSUMED
+    }
+}
+
+/** What to say about the connection; null if all is well. */
+fun Activity.connectionProblem(state: Client.State?): String? = when (state) {
+    null, Client.State.Connecting -> getString(R.string.state_connecting, app.backend.server.value?.name.orEmpty())
+    is Client.State.Connected -> if (state.banner.agentReady) null else getString(R.string.state_agent)
+    is Client.State.Offline -> getString(reasonText(state.reason))
+}
+
+fun reasonText(reason: Reason): Int = when (reason) {
+    Reason.UNREACHABLE -> R.string.reason_unreachable
+    Reason.WRONG_CERTIFICATE -> R.string.reason_certificate
+    Reason.NOT_PAIRED -> R.string.reason_not_paired
+    Reason.PROTOCOL -> R.string.reason_protocol
+}

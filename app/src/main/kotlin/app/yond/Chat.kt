@@ -1,0 +1,264 @@
+package app.yond
+
+import app.yond.core.Client
+import app.yond.core.ConnectionException
+import app.yond.core.Conversation
+import app.yond.core.Permission
+import app.yond.core.RpcException
+import app.yond.core.Step
+import app.yond.core.Update
+import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** One open conversation: what there is of it in the cache, then what comes, and what the user does. */
+class Chat internal constructor(
+    id: String?,
+    private val cwd: String,
+    private val backend: Backend,
+    private val cache: Cache,
+    parent: CoroutineScope,
+    private val io: CoroutineDispatcher,
+) {
+    /** Called after something has changed. */
+    interface Listener {
+        /** These rows have. */
+        fun onRows(change: Change)
+
+        /** Anything else has. */
+        fun onStatus()
+    }
+
+    internal class Outgoing(val id: String, val text: String)
+    private class Live(val client: Client, val scope: CoroutineScope)
+
+    /** Null until the first message of a new conversation has got through. */
+    var id: String? = id
+        private set
+
+    /** Rows to show, and whether they are all there is. */
+    val rows: List<Row> get() = transcript.rows
+    var loading = id != null
+        private set
+    val running get() = conversation.running
+    val plan: List<Step> get() = if (running) conversation.plan else emptyList()
+    val title: String? get() = conversation.title
+    var isDeleted = false
+        private set
+
+    /** What the agent asks, for the user to [answer]. */
+    val question: Permission? get() = conversation.waiting?.takeIf { it.requestId != answered }
+    fun describe(question: Permission): Question = transcript.question(question)
+
+    /** What went wrong last, until [send] or [clearError]. */
+    var error: String? = null
+        private set
+
+    /** Text that could not be sent, to go on editing. */
+    var returned: String? = null
+        private set
+    var listener: Listener? = null
+
+    private val job = Job(parent.coroutineContext[Job])
+    private val scope = parent + job
+    private var conversation = Conversation(cwd)
+    private var transcript = Transcript(conversation)
+    private val outgoing = ArrayList<Outgoing>()
+    private val creating = Mutex()
+    private var live: Live? = null
+    private var answered: String? = null
+    private var users = 0
+
+    init {
+        scope.launch {
+            if (id != null) load(id)
+            backend.client.collectLatest { client ->
+                if (client == null) return@collectLatest
+                coroutineScope {
+                    live = Live(client, this)
+                    try {
+                        this@Chat.id?.let { launch { follow(client, it) } }
+                        for (message in outgoing.toList()) launch { deliver(client, this@coroutineScope, message) }
+                        awaitCancellation()
+                    } finally {
+                        live = null
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun retain() { users++ }
+
+    /** What is on its way is still delivered. */
+    fun release() {
+        users--
+        closeIfDone()
+    }
+
+    private fun closeIfDone() { if (users <= 0 && outgoing.isEmpty()) close() }
+
+    internal fun close() {
+        backend.ended(this)
+        job.cancel()
+    }
+
+    internal fun deleted() {
+        isDeleted = true
+        listener?.onStatus()
+        close()
+    }
+
+    fun send(text: String) {
+        val message = Outgoing(UUID.randomUUID().toString(), text.trim('\n'))
+        outgoing += message
+        error = null
+        show()
+        live?.let { it.scope.launch { deliver(it.client, it.scope, message) } }
+    }
+
+    fun answer(question: Permission, option: Permission.Option) {
+        answered = question.requestId
+        act { it.answer(id!!, question.requestId, option.id) }
+        listener?.onStatus()
+    }
+
+    fun stop() = act { it.cancel(id!!) }
+
+    /** Shows all of a tool call, or less of it again. */
+    fun toggle(row: Row.Call) { transcript.toggle(row.item)?.let { listener?.onRows(it) } }
+
+    fun clearError() { error = null }
+    fun takeReturned(): String? = returned.also { returned = null }
+
+    private fun act(action: suspend (Client) -> Unit) {
+        val live = live ?: return fail("Not connected.")
+        live.scope.launch {
+            try {
+                action(live.client)
+            } catch (e: RpcException) {
+                fail(e.message.orEmpty())
+            } catch (_: ConnectionException) {
+                fail("Not connected.")
+            }
+        }
+    }
+
+    private fun fail(message: String) {
+        error = message
+        answered = null // ask again
+        listener?.onStatus()
+    }
+
+    private suspend fun load(id: String) {
+        // Put together elsewhere, since it may be long. Nobody else has it yet.
+        val loaded = Conversation(cwd)
+        val rows = Transcript(loaded)
+        withContext(io) {
+            attempt { cache.history(id).read(loaded::apply) }
+            rows.update(emptyList())
+        }
+        conversation = loaded
+        transcript = rows
+        if (rows.rows.isNotEmpty()) {
+            loading = false
+            listener?.onRows(Change(0, 0, rows.rows.size))
+        }
+        show()
+    }
+
+    /** Writes what comes to the cache and then shows it, as much at once as there is. */
+    private suspend fun follow(client: Client, id: String): Unit = coroutineScope {
+        val updates = Channel<Update>(Channel.UNLIMITED)
+        val following = launch {
+            while (true) {
+                try {
+                    client.follow(id, conversation.lastSeq).collect(updates::send)
+                } catch (e: RpcException) {
+                    if (e.code == NOT_FOUND) return@launch deleted()
+                    fail(e.message.orEmpty()) // the agent may be starting
+                    delay(RETRY_MS)
+                } catch (_: ConnectionException) {
+                    return@launch // for good; the backend's state tells
+                }
+            }
+        }
+        val history = cache.history(id)
+        var caching = true // until something is missing in it
+        try {
+            while (true) {
+                val batch = arrayListOf(updates.receive())
+                while (batch.size < MAX_BATCH) batch += updates.tryReceive().getOrNull() ?: break
+                caching = caching && withContext(NonCancellable + io) { attempt { write(history, batch) } }
+                if (Update.Deleted in batch) return@coroutineScope deleted()
+                batch.forEach(conversation::apply)
+                if (conversation.complete) {
+                    if (loading) error = null
+                    loading = false
+                }
+                outgoing.removeAll { conversation.has(it.id) }
+                show()
+                closeIfDone()
+            }
+        } finally {
+            following.cancel()
+            withContext(NonCancellable + io) { attempt { history.close() } }
+        }
+    }
+
+    private fun write(history: History, batch: List<Update>) {
+        val events = ArrayList<Update.Event>()
+        for (update in batch) {
+            if (update is Update.Event) events += update
+            if (update == Update.Reset) {
+                events.clear()
+                history.clear()
+            }
+        }
+        history.add(events)
+    }
+
+    private suspend fun deliver(client: Client, live: CoroutineScope, message: Outgoing) {
+        try {
+            val id = creating.withLock {
+                id ?: client.newSession(cwd).id.also {
+                    id = it
+                    backend.started(this, it)
+                    live.launch { follow(client, it) }
+                }
+            }
+            client.send(id, message.text, message.id) // returns when the agent is done
+        } catch (e: RpcException) {
+            returned = listOfNotNull(returned, message.text).joinToString("\n\n")
+            fail("Not sent: ${e.message}")
+        } catch (_: ConnectionException) {
+            return // for good: it stays, in case the user pairs again
+        }
+        outgoing.remove(message)
+        show()
+        closeIfDone()
+    }
+
+    private fun show() {
+        transcript.update(outgoing.map { it.text })?.let { listener?.onRows(it) }
+        listener?.onStatus()
+    }
+
+    private companion object {
+        const val NOT_FOUND = -32002
+        const val RETRY_MS = 3_000L
+        const val MAX_BATCH = 2_000
+    }
+}
