@@ -9,7 +9,7 @@ from conftest import FAKE_AGENT
 
 from yondd import claude
 from yondd.agents import Profile
-from yondd.hub import without_repeats
+from yondd.hub import Hub, what_follows, without_repeats
 
 LINE = {"type": "user", "uuid": "u1"}
 
@@ -135,6 +135,63 @@ async def test_answering_at_once(daemon):
         told = lambda p: [each["params"]["session"]["_meta"] for each in p.notes if each["method"] == "_yond/session/changed"]  # noqa: E731
         await phone.until(lambda p: told(p)[-1]["lastSeq"] == 2 and "updating" not in told(p)[-1])
         assert any(each.get("updating") for each in told(phone))
+
+
+def test_what_follows():
+    a, b, c, d = ({"n": n} for n in "abcd")
+    assert what_follows([a, b, c], [b, c, d]) == [d]
+    assert what_follows([a, b, c], [b, c]) == []
+    assert what_follows([c], [a, b, c, d]) is None and what_follows([a, b], [b, c, d]) == [c, d]
+    assert what_follows([b, a, b, a], [b, a, b, a, c]) == [c]
+    assert what_follows([a, b, c], [b, d]) is None and what_follows([a, b], [c]) is None and what_follows([a], []) is None
+
+
+def test_the_end_of_a_file(tmp_path):
+    def line(uuid, **more):
+        return json.dumps({"parentUuid": "x", "type": "user", "message": {"content": "hi"}, "cwd": "/first", "uuid": uuid} | more, separators=(",", ":")) + "\n"
+
+    result = {"message": {"content": [{"type": "tool_result", "content": "x" * 9000}]}}
+    lines = [line("1"), line("2"), line("3", type="assistant"), line("4"), line("5", **result), line("6", isMeta=True), line("7", cwd="/later"), line("8", **result)]
+    file = tmp_path / "projects/p/abc.jsonl"
+    file.parent.mkdir(parents=True)
+    file.write_text("".join(lines))
+
+    def end(mark):
+        found = claude.write_end("abc", mark, tmp_path / "home", tmp_path / "projects")
+        return found and ("".join(lines).index(found[0].read_text()) == len("".join(lines[: lines.index(line("2"))])), found[1], len(found[0].read_text().splitlines()))
+
+    assert end("8") == (False, "/first", 5)  # from 4 on
+    assert end("5") == (True, "/first", 7)
+    assert end("3") is None  # that would be all of it
+    assert end("nonsense") is None and claude.write_end("other", "8", tmp_path / "home", tmp_path / "projects") is None
+
+
+async def test_reading_only_the_end(daemon, monkeypatch):
+    claude = Claude(daemon.path, write_end=lambda *_: None)
+    claude.write("c9", daemon.project, "one")
+    end = []
+
+    async def read_end(hub, session, got):
+        got.updates += end
+        known = [json.loads(event["data"]) for event in daemon.store.events("c9", 0, -1)]
+        if (new := what_follows(known, end)) is None:
+            return False
+        daemon.store.append_all("c9", new)
+        return True
+
+    monkeypatch.setattr(Hub, "_import_end", read_end)
+    async with daemon.running(others=[claude.profile]), daemon.phone() as phone:
+        await phone.call("session/list")
+        await phone.call("_yond/session/subscribe", sessionId="c9")
+        said = [{"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}} for text in ("one", "two", "three")]
+        claude.write("c9", daemon.project, "one", "two")
+        end += said[:2]
+        await phone.call("_yond/session/refresh", sessionId="c9")
+        assert texts(daemon, "c9") == ["one", "two"] and claude.state().get("reads") == 1  # the first time
+        claude.write("c9", daemon.project, "one", "other")
+        end[:] = said[2:]  # does not fit
+        await phone.call("_yond/session/refresh", sessionId="c9")
+        assert texts(daemon, "c9") == ["one", "other"] and claude.state().get("reads") == 1 + 1
 
 
 def test_repeats():

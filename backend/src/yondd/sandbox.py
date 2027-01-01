@@ -169,7 +169,7 @@ class Sandbox:
         for settings in given.settings:
             args += ["--ro-bind-try", str(home / settings), str(home / settings)]
         args += _at_both_names("--bind", self.root)
-        for path in (*self.read_only, *given.programs, *([self.claude] if self.claude and given.name == "claude" else []), Path(program)):
+        for path in (*self.read_only, *given.programs, *([self.claude] if self.claude and given.name.startswith("claude") else []), Path(program)):
             args += _at_both_names("--ro-bind", path)
         if self.docker:
             args += ["--bind", "/run/docker.sock", "/run/docker.sock", "--symlink", "/run", "/var/run"]

@@ -85,6 +85,7 @@ def test_carrying_over():
     assert [u["content"].get("text") or u["content"]["_meta"]["blob"] for u in after] == ["other", "go", "a", "b", "ok", "see", "c", "go"]
     assert carry_over(after, new) == after
     assert carry_over(old[:1], new) == new
+    assert carry_over(after, after) == after  # from an agent that does not leave them out
 
 
 async def test_sending_and_getting_them(daemon):

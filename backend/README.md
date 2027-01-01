@@ -92,7 +92,8 @@ reason `yondd` gets such a session from a new `agy`, and restarts its own before
 `agy`'s files: `presence/*.lock`, and the `steps` in `conversations/*.db`.
 
 Claude Code looks anew whenever it opens a session, so there nothing has to restart. `yondd` only reads a session until
-somebody writes to it, since merely opening one adds to its file. It recognizes them by `~/.claude/sessions/*.json`.
+somebody writes to it, since merely opening one adds to its file. When one has gone on, it reads only the
+end, if that fits what it has. It recognizes them by `~/.claude/sessions/*.json`.
 
 ## Tests
 

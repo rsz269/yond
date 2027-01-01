@@ -7,6 +7,7 @@ at once, both could end up logged out. So ours has a login of its own; see `yond
 """
 
 import json
+import mmap
 import os
 import re
 import shutil
@@ -17,6 +18,8 @@ from .sandbox import ConfigError, Home, Sandbox
 ADAPTER = "node_modules/.bin/claude-agent-acp"
 READ_SIZE = 256 * 1024
 MAX_HEAD = 4 * 1024 * 1024
+MAX_LINE_HEAD = 4096
+END_PROMPTS = 2  # from how many before on
 CWD = re.compile(rb'"cwd":("(?:[^"\\]|\\.)*")')
 
 
@@ -43,6 +46,46 @@ def home() -> Home:
         hidden=hidden_projects,
         programs=(program,),
         environment={"CLAUDE_CODE_EXECUTABLE": str(program), "DISABLE_AUTOUPDATER": "1"},
+    )
+
+
+def end_home() -> Home:
+    """For one that only reads what `write_end` has written, and so gets nothing else."""
+    program = find_program()
+    return Home(name="claude-end", programs=(program,), environment={"CLAUDE_CODE_EXECUTABLE": str(program), "DISABLE_AUTOUPDATER": "1"})
+
+
+def write_end(id: str, mark: str, home: Path, projects: Path | None = None) -> tuple[Path, str | None] | None:
+    """
+    Puts the end of a conversation into another home folder, as a conversation there: from a little before the message
+    `mark` on. The adapter always reads all of a file, and these can have gigabytes. Returns the new file and the folder
+    the conversation was started in, or None if that is not possible or not worth it.
+    """
+    file = _file(id, projects or folder() / "projects")
+    if not file or not file.stat().st_size:
+        return None
+    with open(file, "rb") as opened, mmap.mmap(opened.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        start = data.rfind(f'"uuid":"{mark}"'.encode())
+        prompts = 0
+        while start > 0 and prompts < END_PROMPTS:
+            start = data.rfind(b"\n", 0, start - 1) + 1
+            prompts += _is_prompt(data[start : start + MAX_LINE_HEAD].split(b"\n", 1)[0])
+        if start <= 0:
+            return None
+        target = home / ".claude/projects/end" / file.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as out:
+            while piece := data[start : start + 16 * 1024 * 1024]:
+                out.write(piece)
+                start += len(piece)
+        found = CWD.search(data[:MAX_HEAD])
+    return target, json.loads(found[1]) if found else None
+
+
+def _is_prompt(line: bytes) -> bool:
+    """Whether the user has said this, as far as its beginning tells."""
+    return b'"type":"user"' in line and not any(
+        each in line for each in (b'"tool_result"', b'"isSidechain":true', b'"isMeta":true', b'"isCompactSummary":true')
     )
 
 

@@ -159,6 +159,16 @@ class Store:
             raise
         self.db.execute("COMMIT")
 
+    def append_all(self, session_id: str, updates: list[dict]) -> None:
+        self.db.execute("BEGIN")
+        try:
+            for update in updates:
+                self.append(session_id, update)
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+
     def clear_events(self, session_id: str) -> None:
         self.db.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
 

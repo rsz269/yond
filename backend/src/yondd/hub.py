@@ -18,6 +18,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import replace
 from pathlib import Path
 
 from . import claude, pictures, rpc, usage
@@ -52,6 +53,14 @@ def without_repeats(updates: list[dict]) -> list[dict]:
             same.append(update)
         kept.append(update)
     return kept
+
+
+def what_follows(known: list[dict], end: list[dict]) -> list[dict] | None:
+    """What `end` has after the last of `known`, if all of `known` from where `end` begins is the same there."""
+    for start in range(max(0, len(known) - len(end)), len(known)):
+        if known[start] == end[0] and known[start:] == end[: len(known) - start]:
+            return end[len(known) - start :]
+    return None
 
 
 class _Import:
@@ -658,6 +667,11 @@ class Hub:
         self._importing[id] = got = _Import()
         self._changed(id)
         try:
+            if profile.write_end and session["imported"] and session["mark"] and await self._import_end(session, got):
+                self.store.update_session(id, mark=mark)
+                self._wake(id)
+                return
+            self._importing[id] = got = _Import()  # of all of it, from here on
             # An agent process that has had it once does not look again, and one that has it now would be outdated soon.
             if profile.reads:
                 await agent.request("_session/read", {"sessionId": id}, timeout=300)
@@ -684,11 +698,39 @@ class Hub:
         self._wake(id)
         self._changed(id)
 
-    async def _ask_new_agent(self, profile: Profile, method: str, params: dict) -> dict:
+    async def _import_end(self, session, got: _Import) -> bool:
+        """Adds only what is new, if the agent can tell that and it fits what we have. Reading all can take long."""
+        id, profile = session["id"], self._profile(session)
+        if not self.sandbox:  # then the agent would look in the real home folder
+            return False
+        reader = replace(profile, home=profile.end_home)
+        written = await asyncio.to_thread(profile.write_end, id, session["mark"], self.sandbox.private(reader.home()))
+        if not written:
+            return False
+        file, cwd = written
+        try:
+            await self._ask_new_agent(reader, "_session/read", {"sessionId": id, **({"cwd": cwd} if cwd else {})}, timeout=30)
+        except (RpcError, TimeoutError) as exc:
+            log.warning("could not read the end of session %s: %s", id, exc or "timeout")
+            return False
+        finally:
+            file.unlink()
+        end = without_repeats(got.updates)
+        known = [json.loads(event["data"]) for event in self.store.events(id, self.store.last_seq(id) - len(end), -1)]
+        new = what_follows(known, pictures.carry_over(known, end))
+        if new is None:
+            log.info("reading all of session %s, since its end does not follow what we have", id)
+            return False
+        for blob, data in got.blobs:
+            self.store.add_blob(id, blob, data)
+        self.store.append_all(id, new)
+        return True
+
+    async def _ask_new_agent(self, profile: Profile, method: str, params: dict, timeout: float = 300) -> dict:
         agent = self._new_agent(profile)
         running = asyncio.create_task(agent.run())
         try:
-            return await agent.request(method, params, timeout=300)
+            return await agent.request(method, params, timeout=timeout)
         finally:
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)

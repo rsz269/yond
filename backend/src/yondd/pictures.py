@@ -74,7 +74,8 @@ def carry_over(old: list[dict], new: list[dict]) -> list[dict]:
             pictures.append(content)
         else:
             messages[-1] = (text + content.get("text", ""), pictures)
-    messages = [(text.strip(), pictures) for text, pictures in messages if pictures]
+    there = [update.get("content") for update in new if update.get("sessionUpdate") == "user_message_chunk"]  # Claude does repeat them
+    messages = [(text.strip(), [each for each in pictures if each not in there]) for text, pictures in messages if pictures]
 
     result = []
     for update in new:
