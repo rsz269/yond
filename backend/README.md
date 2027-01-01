@@ -72,13 +72,14 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | Method | |
 |---|---|
 | `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` |
-| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, and `folder`, which is `cwd` as seen from the folder the agent may use |
+| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, `model` and `thinking` once known, and `folder`, which is `cwd` as seen from the folder the agent may use |
 | `session/new {cwd}` | Answers like subscribe. `cwd` can be relative to the folder the agent may use |
 | `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
 | `session/cancel {sessionId}` | |
 | `session/set_mode`, `session/set_model`, `session/set_config_option` | Passed to the agent |
 | `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
 | `_yond/session/unsubscribe {sessionId}` | |
+| `_yond/usage {sessionId}` | What is left of the quota for the session's model: `limits: [{kind, remaining, resetsAt}]`, with `kind` `session` or `week`, `remaining` in percent and `resetsAt` if known. Comes from `agy`'s `/usage`, which uses none of it |
 | `_yond/session/delete {sessionId}` | Deletes the daemon's record and hides the session. `agy` keeps its own copy: ACP cannot delete it |
 | `_yond/permission/answer {sessionId, requestId, optionId}` | The first answer counts |
 

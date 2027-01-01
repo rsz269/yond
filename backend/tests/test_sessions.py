@@ -31,7 +31,7 @@ async def test_a_turn(daemon):
 
         [listed] = (await phone.call("session/list"))["sessions"]
         assert listed["title"] == "A title" and listed["cwd"] == str(daemon.project)
-        assert listed["_meta"] == {"lastSeq": len(updates), "running": False, "pendingPermissions": 0}
+        assert listed["_meta"] == {"lastSeq": len(updates), "running": False, "pendingPermissions": 0, "model": "Gemini Neon", "thinking": "High"}
 
 
 async def test_a_turn_outlives_the_connection_and_the_phone_catches_up(daemon):

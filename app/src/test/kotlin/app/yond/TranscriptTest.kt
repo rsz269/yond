@@ -63,10 +63,18 @@ class TranscriptTest {
         transcript.update(emptyList())
         transcript.toggle(0)
         val (edit, failure) = transcript.rows.map { it as Row.Call }
-        assertEquals("Edit a.kt +1 -1", edit.title)
+        assertEquals("Edit a.kt" to "+1 -1", edit.title to edit.result)
         assertEquals(listOf("1   1", "2 - 2", "2 + 3"), edit.lines.map { it.text })
-        assertEquals("run b (exit code 2)" to Row.Call.State.FAILED, failure.title to failure.state)
+        assertEquals(Triple("run b", "exit code 2", Row.Call.State.FAILED), Triple(failure.title, failure.result, failure.state))
         assertEquals(true to false, edit.details to failure.details)
+    }
+
+    @Test fun whatMayNotFitInTheTitleIsInTheDetails() {
+        call("a", "completed", ""","kind":"execute","rawInput":{"CommandLine":"cd x &&\n make"}""")
+        transcript.update(emptyList())
+        assertEquals(true, (transcript.rows[0] as Row.Call).details)
+        transcript.toggle(0)
+        assertEquals(listOf("cd x &&", " make"), (transcript.rows[0] as Row.Call).lines.map { it.text })
     }
 
     @Test fun longCodeIsInPieces() {

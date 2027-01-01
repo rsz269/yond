@@ -11,11 +11,12 @@ import asyncio
 import json
 import logging
 import os
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Coroutine
 
-from . import rpc
+from . import rpc, usage
 from .agent import Agent, AgentUnavailable
 from .rpc import RpcError
 from .sandbox import Sandbox, scope_sockets
@@ -24,6 +25,7 @@ from .store import Store, now
 log = logging.getLogger("yondd.hub")
 
 CONFIG_KEYS = ("models", "modes", "configOptions")
+USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
 FORWARDED = {"session/set_mode", "session/set_model", "session/set_config_option"}
 
 
@@ -42,6 +44,13 @@ class Hub:
         self._new_events: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
         self._tasks: set[asyncio.Task] = set()
+        # The quota is asked for in a session of its own, which nobody gets to see.
+        self._usage_session: str | None = store.get_meta("usage_session")
+        self._usage_generation = -1  # of the agent that has it open
+        self._usage_said: list[str] = []
+        self._usage: dict[str, list[dict]] = {}
+        self._usage_until = 0.0
+        self._usage_lock = asyncio.Lock()
         # Turns that were running when the daemon last stopped.
         for session in store.sessions():
             if session["open_turns"]:
@@ -59,7 +68,10 @@ class Hub:
 
     def summary(self, id: str) -> dict | None:
         session = self.store.session(id)
-        return session and {
+        if not session:
+            return None
+        model, _, thinking = _model(json.loads(session["config"]))
+        return {
             "sessionId": id,
             "cwd": session["cwd"],
             "title": session["title"],
@@ -68,6 +80,8 @@ class Hub:
                 "lastSeq": self.store.last_seq(id),
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
+                **({"model": model} if model else {}),
+                **({"thinking": thinking} if thinking else {}),
                 **({"folder": self.sandbox.name(session["cwd"])} if self.sandbox and self._allows(session["cwd"]) else {}),
             },
         }
@@ -83,6 +97,8 @@ class Hub:
                 while True:
                     page = await self.agent.request("session/list", {"cursor": cursor} if cursor else {}, timeout=10)
                     for found in page.get("sessions", []):
+                        if found["sessionId"] == self._usage_session:
+                            continue
                         self.store.add_session(found["sessionId"], found["cwd"], title=found.get("title"), updated_at=found.get("updatedAt"))
                     cursor = page.get("nextCursor")
                     if not cursor:
@@ -104,6 +120,34 @@ class Hub:
         if not self._require(id)["imported"]:
             await self._load(id)
         return {"session": self.summary(id), **json.loads(self._require(id)["config"])}
+
+    async def usage(self, id: str) -> list[dict]:
+        """The limits that apply to the session's model. Empty if the agent does not tell."""
+        _, model, _ = _model(json.loads(self._require(id)["config"]))
+        if not model or not usage.supported(self.agent.info):
+            return []
+        async with self._usage_lock:
+            if time.monotonic() >= self._usage_until:
+                await self._open_usage_session()
+                self._usage_said.clear()
+                prompt = [{"type": "text", "text": usage.COMMAND}]
+                await self.agent.request("session/prompt", {"sessionId": self._usage_session, "prompt": prompt}, timeout=20)
+                self._usage = usage.parse("".join(self._usage_said))
+                self._usage_until = time.monotonic() + USAGE_AGE
+            return usage.of_model(self._usage, model)
+
+    async def _open_usage_session(self) -> None:
+        if self._usage_generation == self.agent.generation:
+            return
+        params = {"cwd": "/tmp", "mcpServers": []}
+        try:
+            if not self._usage_session:
+                raise RpcError(rpc.NOT_FOUND, "There is none yet.")
+            await self.agent.request("session/resume", {"sessionId": self._usage_session, **params}, timeout=20)
+        except RpcError:
+            self._usage_session = (await self.agent.request("session/new", params, timeout=20))["sessionId"]
+            self.store.set_meta("usage_session", self._usage_session)
+        self._usage_generation = self.agent.generation
 
     async def wait_for_events(self, id: str, after: int) -> None:
         """Returns when there may be events after `after`, or the session is gone."""
@@ -154,6 +198,7 @@ class Hub:
             ended = {"stopReason": "interrupted" if isinstance(exc, AgentUnavailable) else "error", "error": exc.to_json()}
             return ended
         finally:
+            self._usage_until = 0.0
             if self.store.session(id):
                 self._append(id, {"sessionUpdate": "_yond/turn_ended", **ended})
                 self._count_turn(id, -1)
@@ -236,6 +281,10 @@ class Hub:
             self.store.update_session(id, config=json.loads(self._require(id)["config"]) | found)
 
     def _on_update(self, id: str, update: dict) -> None:
+        if id == self._usage_session:
+            if update.get("sessionUpdate") == "agent_message_chunk":
+                self._usage_said.append(update["content"].get("text", ""))
+            return
         session = self.store.session(id)
         if not session:
             return
@@ -244,6 +293,9 @@ class Hub:
                 if update.get("title"):
                     self.store.update_session(id, title=update["title"])
                     self._changed(id)
+            case "config_option_update":
+                self._keep_config(id, update)
+                self._changed(id)
             case "available_commands_update":
                 pass  # long, repeated on every load, and no client shows them yet
             case _ if session["imported"] or id in self._importing:
@@ -304,6 +356,20 @@ class Hub:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda done: done.cancelled() or done.exception())  # reported to the caller, if still there
+
+
+def _model(config: dict) -> tuple[str | None, str | None, str | None]:
+    """The model's name and id, and the name of its thinking level."""
+    chosen = {}
+    for option in config.get("configOptions") or []:
+        value = option.get("currentValue")
+        name = next((each["name"] for each in option.get("options", []) if each.get("value") == value), value)
+        chosen[option.get("category")] = (name, value)
+    if "model" in chosen:
+        return *chosen["model"], chosen.get("thought_level", (None,))[0]
+    models = config.get("models") or {}
+    id = models.get("currentModelId")
+    return next((each["name"] for each in models.get("availableModels", []) if each.get("modelId") == id), id), id, None
 
 
 def spawn(tasks: set[asyncio.Task], coroutine: Coroutine) -> asyncio.Task:

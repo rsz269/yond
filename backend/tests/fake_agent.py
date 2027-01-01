@@ -35,6 +35,22 @@ def say(session, text, record=True):
     update(session, sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
 
 
+OPTIONS = [
+    {"id": "model", "category": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}]},
+    {"id": "thought_level", "category": "thought_level", "currentValue": "high", "options": [{"value": "high", "name": "High"}]},
+]
+USAGE = """### Session
+- Context: 0 / 1048576 tokens (0%)
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 10% (resets 2027-01-03 12:41 ZONE)
+  - Five Hour Limit Remaining: 95% (resets 2027-01-01 18:46 ZONE)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 100%
+  - Five Hour Limit Remaining: 100%"""
+
+
 def turn(id, session, text):
     state["sessions"][session]["history"].append(["user_message_chunk", text])
     save()
@@ -70,8 +86,15 @@ def turn(id, session, text):
                content=[{"type": "content", "content": {"type": "text", "text": output}}], **call)
         diff = {"type": "diff", "path": "/p/a.txt", "oldText": "one\ntwo\n", "newText": "one\n2\n"}
         update(session, sessionUpdate="tool_call", toolCallId="t3", title="File a.txt", kind="edit", status="completed", content=[diff])
+        update(session, sessionUpdate="usage_update", used=79041, size=1048576)
         say(session, "All ")
         say(session, "done.")
+    elif text == "long":  # titles that do not fit
+        command = "cd some/folder &&\n  ./gradlew :app:testDebugUnitTest :core:jvmTest --continue --quiet"
+        update(session, sessionUpdate="tool_call", toolCallId="t4", title=command, kind="execute", status="completed", rawOutput={"exit_code": 1})
+        diff = {"type": "diff", "path": "/p/app/src/main/kotlin/app/yond/ui/ConversationActivity.kt", "oldText": "one\n", "newText": "2\n"}
+        update(session, sessionUpdate="tool_call", toolCallId="t5", title="File", kind="edit", status="completed", content=[diff])
+        say(session, "All done.")
     else:
         for word in ("you ", "said ", text):
             say(session, word)
@@ -88,7 +111,7 @@ for line in sys.stdin:
         holder.update(message)
         event.set()
     elif method == "initialize":
-        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "agentInfo": {"name": "fake", "version": "1"}})
+        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "_meta": {"antigravity": {}}}, "agentInfo": {"name": "fake", "version": "1"}})
     elif os.path.exists(PATH + ".hang"):
         os.remove(PATH + ".hang")
         time.sleep(60)
@@ -100,7 +123,7 @@ for line in sys.stdin:
         state["sessions"][session] = {"cwd": params["cwd"], "title": None, "history": []}
         save()
         loaded.add(session)
-        send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}})
+        send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}, "configOptions": OPTIONS})
         update(session, sessionUpdate="available_commands_update", availableCommands=[])
     elif session not in state["sessions"] or (method == "session/prompt" and session not in loaded):
         if id is not None:
@@ -111,6 +134,11 @@ for line in sys.stdin:
             for kind, text in state["sessions"][session]["history"]:
                 update(session, sessionUpdate=kind, content={"type": "text", "text": text})
         send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}})
+    elif method == "session/prompt" and params["prompt"][0]["text"] == "/usage":
+        state["usages"] = state.get("usages", 0) + 1
+        save()
+        say(session, USAGE.replace("ZONE", time.tzname[0]), record=False)
+        send(id=id, result={"stopReason": "end_turn"})
     elif method == "session/prompt":
         state["sessions"][session]["title"] = "A title"
         update(session, sessionUpdate="session_info_update", title="A title")

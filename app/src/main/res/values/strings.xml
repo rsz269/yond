@@ -23,6 +23,15 @@
     <string name="send">Send</string>
     <string name="stop">Stop</string>
     <string name="copied">Copied</string>
+    <string name="usage_context">Context</string>
+    <string name="usage_session">Session</string>
+    <string name="usage_week">Week</string>
+    <string name="usage_session_long">Session limit (5 hours)</string>
+    <string name="usage_week_long">Weekly limit</string>
+    <string name="usage_tokens">Context: %1$d%% used\n%2$,d of %3$,d tokens</string>
+    <string name="usage_used">%1$s: %2$d%% used</string>
+    <string name="usage_resets">Resets %1$s</string>
+    <string name="usage_unknown">%1$s: not known yet</string>
     <string name="plan">Step %1$d of %2$d: %3$s</string>
     <plurals name="more_lines">
         <item quantity="one">… %1$d more line</item>

@@ -208,6 +208,19 @@ class Client(
         socket.call("session/cancel", params(id))
     }
 
+    /** The limits that apply to the conversation's model, if the agent tells. */
+    suspend fun usage(id: String): List<Limit> {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        return socket.call("_yond/usage", params(id)).list("limits").orEmpty().mapNotNull {
+            val kind = when (it.text("kind")) {
+                "session" -> Limit.Kind.SESSION
+                "week" -> Limit.Kind.WEEK
+                else -> return@mapNotNull null
+            }
+            Limit(kind, it.int("remaining") ?: return@mapNotNull null, it.text("resetsAt"))
+        }
+    }
+
     /** Deletes the daemon's record. The agent may keep its own. */
     suspend fun delete(id: String) {
         val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)

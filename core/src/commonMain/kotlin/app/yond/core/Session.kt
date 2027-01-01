@@ -15,6 +15,8 @@ data class Session(
     val running: Boolean,
     val pendingPermissions: Int,
     val folder: String? = null, // [cwd] from the folder that the agent is confined to, if it is; that one is ""
+    val model: String? = null, // their names
+    val thinking: String? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("sessionId", id)
@@ -26,6 +28,8 @@ data class Session(
             put("running", running)
             put("pendingPermissions", pendingPermissions)
             if (folder != null) put("folder", folder)
+            if (model != null) put("model", model)
+            if (thinking != null) put("thinking", thinking)
         }
     }
 
@@ -42,9 +46,16 @@ data class Session(
                 running = meta.text("running") == "true",
                 pendingPermissions = meta.int("pendingPermissions") ?: 0,
                 folder = meta.text("folder"),
+                model = meta.text("model"),
+                thinking = meta.text("thinking"),
             )
         }
     }
+}
+
+/** How much of the user's quota is left, in percent, and when it is whole again, in ISO 8601. */
+data class Limit(val kind: Kind, val remaining: Int, val resetsAt: String?) {
+    enum class Kind { SESSION, WEEK }
 }
 
 /** What following a conversation brings. */

@@ -88,7 +88,7 @@ class ConversationTest {
 
     @Test fun summariesSurviveStorage() {
         for (folder in listOf(null, "", "a/b")) {
-            val session = Session("s", "/p", null, "2026", 5, true, 2, folder)
+            val session = Session("s", "/p", null, "2026", 5, true, 2, folder, folder?.let { "M" }, folder?.let { "High" })
             assertEquals(session, Session.fromJson(session.toJson()))
         }
     }

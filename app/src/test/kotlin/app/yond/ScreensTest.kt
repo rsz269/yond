@@ -116,9 +116,15 @@ class ScreensTest {
         tap(conversation, "Allow")
         shows(conversation, "All done.")
         until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
-        for (text in listOf("work", "Hmm.", "▸ cat a.txt", "Allow: cat a.txt", "▸ Edit /p/a.txt +1 -1")) assertTrue(text, text in texts(conversation))
+        for (text in listOf("work", "Hmm.", "▸ cat a.txt", "Allow: cat a.txt", "▸ Edit /p/a.txt", "+1 -1", "Gemini Neon · High", "Context 8%")) assertTrue(text, text in texts(conversation))
         assertTrue("one\ntwo" !in texts(conversation) && "2 + 2" !in texts(conversation))
+        shows(conversation, "Session 5%")
+        shows(conversation, "Week 90%")
         picture(conversation, "work")
+        conversation.findViewById<View>(R.id.usage).performClick()
+        val usage = views((ShadowDialog.getLatestDialog() as AlertDialog).window!!.decorView).filterIsInstance<TextView>().joinToString("\n") { it.text }
+        for (text in listOf("79,041 of 1,048,576 tokens", "Weekly limit: 90% used\nResets ")) assertTrue(usage, text in usage)
+        ShadowDialog.getLatestDialog().dismiss()
         tap(conversation, "▸ cat a.txt")
         shows(conversation, "▾ cat a.txt")
         shows(conversation, "one\ntwo")
@@ -165,6 +171,22 @@ class ScreensTest {
             pairing.findViewById<View>(R.id.pair).performClick()
             shows(pairing, answer)
         }
+    }
+
+    @Test fun longTitles() {
+        daemon.start()
+        pairByLink()
+        val conversation = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path))
+        type(conversation, "long")
+        shows(conversation, "All done.")
+        shows(conversation, "Week 90%")
+        picture(conversation, "long")
+        val titles = views(conversation.window.decorView).filterIsInstance<TextView>().filter { it.text.startsWith("▸") }
+        assertEquals(2, titles.size)
+        for (title in titles) assertTrue(title.text.toString(), title.lineCount == 1 && title.layout.getEllipsisCount(0) > 0)
+        for (result in listOf("exit code 1", "+1 -1")) assertTrue(result in texts(conversation))
+        tap(conversation, "▸ cd some")
+        shows(conversation, "--continue --quiet")
     }
 
     @Test fun markdown() = showMarkdown("markdown")

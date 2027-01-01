@@ -13,7 +13,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="end"
         android:background="@drawable/bubble"
-        android:lineSpacingMultiplier="1.28"
+        android:lineSpacingMultiplier="1.11"
         android:paddingHorizontal="16dp"
         android:paddingVertical="10dp"
         android:textColor="@color/text"

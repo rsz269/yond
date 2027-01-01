@@ -62,6 +62,11 @@ async def test_live(tmp_path):
             assert answer["result"]["stopReason"] == "end_turn"
             assert asked >= 1 and (project / "made-by-agent").exists()
 
+            limits = (await phone.call("_yond/usage", sessionId=session))["limits"]
+            print(limits)
+            assert sorted(limit["kind"] for limit in limits) == ["session", "week"] and all(limit["resetsAt"] or limit["remaining"] == 100 for limit in limits)
+            assert any(u["update"]["sessionUpdate"] == "usage_update" for u in phone.updates(session))
+
             [agent] = children(daemon.pid)
             os.kill(agent, signal.SIGKILL)
             await phone.until(lambda p: [n["params"]["ready"] for n in p.notes if n["method"] == "_yond/agent"][-2:] == [False, True])
@@ -69,6 +74,7 @@ async def test_live(tmp_path):
             await turn("Which word did I ask you to remember? Reply with only that word.")
             said = "".join(u["update"]["content"]["text"] for u in phone.updates(session)[-6:] if u["update"]["sessionUpdate"] == "agent_message_chunk")
             assert "heron" in said.lower()
+            assert (await phone.call("_yond/usage", sessionId=session))["limits"]  # resumed
     finally:
         daemon.send_signal(signal.SIGTERM)
         assert daemon.wait(10) == 0

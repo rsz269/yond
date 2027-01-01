@@ -103,6 +103,8 @@ class Client:
                 if task := self.subscriptions.pop(params["sessionId"], None):
                     task.cancel()
                 return {}
+            case "_yond/usage":
+                return {"limits": await hub.usage(params["sessionId"])}
             case "_yond/session/delete":
                 await hub.delete(params["sessionId"])
                 return {}

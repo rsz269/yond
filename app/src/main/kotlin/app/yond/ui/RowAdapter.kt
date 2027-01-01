@@ -3,6 +3,7 @@ package app.yond.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -46,7 +47,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
         val text = when (row) {
             is Row.User -> row.text
             is Row.Note -> row.text
-            is Row.Call -> (listOf(row.title) + row.lines.map { it.text }).joinToString("\n")
+            is Row.Call -> (listOf("${row.title} ${row.result}".trimEnd()) + row.lines.map { it.text }).joinToString("\n")
             is Row.Said -> plain(row.block)
         }
         view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
@@ -56,9 +57,13 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
         val text: TextView = view.findViewById(R.id.text)
         val lines: TextView? = view.findViewById(R.id.lines)
+        private val result: TextView? = view.findViewById(R.id.result)
         private val more: TextView? = view.findViewById(R.id.more)
         private val context = view.context
         private val density = context.resources.displayMetrics.density
+
+        private val regular = context.resources.getFont(R.font.sans)
+        private val bold = Typeface.create(regular, Typeface.BOLD)
 
         private fun color(id: Int) = context.getColor(id)
 
@@ -69,8 +74,9 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
                     text.alpha = if (row.sending) 0.5f else 1f
                 }
                 is Row.Note -> {
-                    text.text = row.text
-                    look(15f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.removed else R.color.warning)
+                    val aboutCall = row.kind == Row.Note.Kind.ALLOWED || row.kind == Row.Note.Kind.REFUSED
+                    text.text = if (aboutCall) oneLine(row.text) else row.text
+                    look(15f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.removed else R.color.warning, lines = if (aboutCall) 1 else Int.MAX_VALUE)
                     place(0, 12)
                 }
                 is Row.Call -> bind(row)
@@ -79,7 +85,12 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
         }
 
         private fun bind(row: Row.Call) {
-            text.text = if (row.details) (if (row.lines.isEmpty()) "▸ " else "▾ ") + row.title else row.title
+            val title = oneLine(row.title)
+            text.text = if (row.details) (if (row.lines.isEmpty()) "▸ " else "▾ ") + title else title
+            // The end of a path tells most.
+            text.ellipsize = if (row.title.startsWith("Edit ") || row.title.startsWith("Write ")) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+            result!!.text = row.result
+            result.visibility = if (row.result.isEmpty()) View.GONE else View.VISIBLE
             text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.removed else if (row.state == Row.Call.State.GOING) R.color.warning else R.color.accent))
             lines!!.visibility = if (row.lines.isEmpty()) View.GONE else View.VISIBLE
             lines.text = styled(context, row.lines)
@@ -99,7 +110,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
                     text.text = styled(context, block.text, place.marker)
                 }
                 is Block.Heading -> {
-                    look(if (block.level == 1) 23f else if (block.level == 2) 20f else 17f, color, Typeface.DEFAULT_BOLD)
+                    look(if (block.level == 1) 23f else if (block.level == 2) 20f else 17f, color, bold)
                     text.text = styled(context, block.text, place.marker)
                 }
                 is Block.Rule -> {
@@ -113,10 +124,12 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
             if (itemView === text) text.movementMethod = if (hasLinks(text.text)) LinkMovementMethod.getInstance() else null
         }
 
-        private fun look(size: Float, color: Int, typeface: Typeface = Typeface.DEFAULT) {
+        private fun look(size: Float, color: Int, typeface: Typeface = regular, lines: Int = Int.MAX_VALUE) {
             text.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
             text.setTextColor(color(color))
             text.typeface = typeface
+            text.maxLines = lines
+            text.ellipsize = if (lines == 1) TextUtils.TruncateAt.END else null
         }
 
         private fun place(indent: Int, above: Int) =
@@ -124,6 +137,11 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
     }
 
     companion object {
+        private val BREAK = Regex("\\s*\n\\s*")
+
+        /** As much as could fit in a line. */
+        private fun oneLine(text: String) = text.take(300).replace(BREAK, " ")
+
         fun plain(block: Block): String = when (block) {
             is Block.Paragraph -> block.text.text
             is Block.Heading -> block.text.text

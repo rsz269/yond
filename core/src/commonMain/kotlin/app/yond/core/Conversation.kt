@@ -69,6 +69,9 @@ class Step(val title: String, val status: Status) {
     enum class Status { WAITING, RUNNING, DONE }
 }
 
+/** How much of what the model can keep in mind is taken, in tokens. */
+data class Context(val used: Long, val size: Long)
+
 /** A conversation as it can be shown, put together from its [updates][Update]. Not thread safe. */
 class Conversation(cwd: String? = null) {
     private val list = ArrayList<Item>()
@@ -82,6 +85,14 @@ class Conversation(cwd: String? = null) {
     var plan: List<Step> = emptyList()
         private set
     var title: String? = null
+        private set
+
+    /** As far as the agent has told. */
+    var context: Context? = null
+        private set
+    var model: String? = null
+        private set
+    var thinking: String? = null
         private set
 
     /** The folder the agent works in. */
@@ -139,6 +150,8 @@ class Conversation(cwd: String? = null) {
             }
             is Update.Changed -> {
                 title = update.session.title
+                model = update.session.model
+                thinking = update.session.thinking
                 if (cwd != update.session.cwd) touch(0)
                 cwd = update.session.cwd
                 if (update.session.running) running = true
@@ -150,6 +163,7 @@ class Conversation(cwd: String? = null) {
                 calls.clear()
                 messageIds.clear()
                 plan = emptyList()
+                context = null
                 lastSeq = 0
                 complete = false
             }
@@ -181,6 +195,7 @@ class Conversation(cwd: String? = null) {
             "agent_thought_chunk" -> addText(Message.Role.THOUGHT, data)
             "tool_call", "tool_call_update" -> addCall(data)
             "plan" -> plan = steps(data.list("entries"), "content")
+            "usage_update" -> context = Context(data.long("used") ?: return, data.long("size")?.takeIf { it > 0 } ?: return)
             "_yond/permission_requested" -> {
                 val options = data.list("options").orEmpty().mapNotNull { option ->
                     val kind = option.text("kind").orEmpty()

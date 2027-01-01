@@ -2,7 +2,9 @@ package app.yond
 
 import app.yond.core.Client
 import app.yond.core.ConnectionException
+import app.yond.core.Context
 import app.yond.core.Conversation
+import app.yond.core.Limit
 import app.yond.core.Permission
 import app.yond.core.RpcException
 import app.yond.core.Step
@@ -22,6 +24,7 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One open conversation: what there is of it in the cache, then what comes, and what the user does. */
 class Chat internal constructor(
@@ -55,6 +58,17 @@ class Chat internal constructor(
     val running get() = conversation.running
     val plan: List<Step> get() = if (running) conversation.plan else emptyList()
     val title: String? get() = conversation.title
+    val context: Context? get() = conversation.context
+
+    /** What is left of the quota; empty until we know. */
+    var limits: List<Limit> = emptyList()
+        private set
+
+    /** The model and how much it thinks. */
+    val model: String? get() {
+        val listed = if (conversation.model == null) backend.sessions.value?.find { it.id == id } else null
+        return listOfNotNull(conversation.model ?: listed?.model, conversation.thinking ?: listed?.thinking).joinToString(" · ").ifEmpty { null }
+    }
     var isDeleted = false
         private set
 
@@ -70,6 +84,11 @@ class Chat internal constructor(
     var returned: String? = null
         private set
     var listener: Listener? = null
+        set(value) {
+            field = value
+            if (value != null) limitsWanted.trySend(Unit)
+        }
+    private val limitsWanted = Channel<Unit>(Channel.CONFLATED)
 
     private val job = Job(parent.coroutineContext[Job])
     private val scope = parent + job
@@ -90,6 +109,7 @@ class Chat internal constructor(
                     live = Live(client, this)
                     try {
                         this@Chat.id?.let { launch { follow(client, it) } }
+                        launch { watchLimits(client) }
                         for (message in outgoing.toList()) launch { deliver(client, this@coroutineScope, message) }
                         awaitCancellation()
                     } finally {
@@ -203,7 +223,9 @@ class Chat internal constructor(
                 while (batch.size < MAX_BATCH) batch += updates.tryReceive().getOrNull() ?: break
                 caching = caching && withContext(NonCancellable + io) { attempt { write(history, batch) } }
                 if (Update.Deleted in batch) return@coroutineScope deleted()
+                val wasRunning = running
                 batch.forEach(conversation::apply)
+                if (wasRunning && !running) limitsWanted.trySend(Unit)
                 if (conversation.complete) {
                     if (loading) error = null
                     loading = false
@@ -215,6 +237,25 @@ class Chat internal constructor(
         } finally {
             following.cancel()
             withContext(NonCancellable + io) { attempt { history.close() } }
+        }
+    }
+
+    /** Asks for them now and then while somebody looks, and when a turn has ended. */
+    private suspend fun watchLimits(client: Client) {
+        while (true) {
+            var wait = LIMITS_MS
+            val id = id
+            if (id != null && listener != null) {
+                try {
+                    limits = client.usage(id)
+                    listener?.onStatus()
+                } catch (_: RpcException) { // the agent may be starting
+                    wait = RETRY_MS * 3
+                } catch (_: ConnectionException) {
+                    wait = RETRY_MS
+                }
+            }
+            withTimeoutOrNull(wait) { limitsWanted.receive() }
         }
     }
 
@@ -237,6 +278,7 @@ class Chat internal constructor(
                     id = it
                     backend.started(this, it)
                     live.launch { follow(client, it) }
+                    limitsWanted.trySend(Unit)
                 }
             }
             client.send(id, message.text, message.id) // returns when the agent is done
@@ -259,6 +301,7 @@ class Chat internal constructor(
     private companion object {
         const val NOT_FOUND = -32002
         const val RETRY_MS = 3_000L
+        const val LIMITS_MS = 60_000L
         const val MAX_BATCH = 2_000
     }
 }

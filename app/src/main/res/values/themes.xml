@@ -3,6 +3,10 @@
     <style name="Theme.Yond" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/background</item>
         <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textViewStyle">@style/Text</item>
+        <item name="android:editTextStyle">@style/Input</item>
+        <item name="android:borderlessButtonStyle">@style/FlatButton</item>
+        <item name="android:toolbarStyle">@style/Bar</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
     </style>

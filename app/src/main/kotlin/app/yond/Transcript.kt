@@ -16,9 +16,9 @@ sealed interface Row {
     /** A block of what the agent says or, if [thought], thinks. */
     data class Said(val block: Block, val thought: Boolean) : Row
 
-    /** A tool call, the [item]th of the conversation. If it has [details], a tap shows them as [lines], less the last [hidden], or hides them. */
+    /** A tool call, the [item]th of the conversation, and what came of it in a word or two. If it has [details], a tap shows them as [lines], less the last [hidden], or hides them. */
     data class Call(
-        val item: Int, val title: String, val state: State, val details: Boolean, val lines: List<Line> = emptyList(), val hidden: Int = 0,
+        val item: Int, val title: String, val result: String, val state: State, val details: Boolean, val lines: List<Line> = emptyList(), val hidden: Int = 0,
     ) : Row {
         enum class State { GOING, DONE, FAILED }
     }
@@ -103,7 +103,7 @@ class Transcript(private val conversation: Conversation) {
         val title = conversation.title(request.call)
         return when (request.state) {
             Permission.State.WAITING -> null // it is asked elsewhere
-            Permission.State.CANCELLED -> Row.Note("Not answered: $title", Row.Note.Kind.STOPPED)
+            Permission.State.CANCELLED -> Row.Note("Not answered: $title", Row.Note.Kind.REFUSED)
             Permission.State.ANSWERED -> Row.Note(
                 request.answer?.let { clean(it.name) + ": " }.orEmpty() + title,
                 if (request.answer?.allows == false) Row.Note.Kind.REFUSED else Row.Note.Kind.ALLOWED,
@@ -117,23 +117,25 @@ class Transcript(private val conversation: Conversation) {
             conversation.running && call.status != ToolCall.Status.DONE -> Row.Call.State.GOING
             else -> Row.Call.State.DONE
         }
-        val result = call.exitCode?.takeIf { it != 0 }?.let { " (exit code $it)" } ?: changes(call.diffs)
-        val title = conversation.title(call) + result
-        if (index !in expanded) return Row.Call(index, title, state, details = call.output.isNotBlank() || call.diffs.isNotEmpty())
+        val result = call.exitCode?.takeIf { it != 0 }?.let { "exit code $it" } ?: changes(call.diffs)
+        val title = conversation.title(call)
+        // The title gets one line, so what may not fit is among the details.
+        val whole = (call.command?.let(::clean) ?: title).takeIf { it != title || it.length > SHORT_TITLE || '\n' in it }
+        if (index !in expanded) return Row.Call(index, title, result, state, details = whole != null || call.output.isNotBlank() || call.diffs.isNotEmpty())
         val output = clean(call.output).trimEnd().ifEmpty { null }?.split("\n").orEmpty().map { Line(it, Line.Kind.DIM) }
-        val all = diffs(call.diffs) + output
-        return Row.Call(index, title, state, all.isNotEmpty(), all.take(MAX_LINES).map(::shorten), maxOf(0, all.size - MAX_LINES))
+        val all = whole?.split("\n").orEmpty().map { Line(it, Line.Kind.PLAIN) } + diffs(call.diffs) + output
+        return Row.Call(index, title, result, state, all.isNotEmpty(), all.take(MAX_LINES).map(::shorten), maxOf(0, all.size - MAX_LINES))
     }
 
     fun question(request: Permission): Question {
         val command = request.call.command?.takeIf { it != request.call.title }?.let(::clean)
-        return Question(conversation.title(request.call) + changes(request.call.diffs), command, diffs(request.call.diffs))
+        return Question("${conversation.title(request.call)} ${changes(request.call.diffs)}".trimEnd(), command, diffs(request.call.diffs))
     }
 
     private fun changes(diffs: List<Diff>): String {
         val added = diffs.sumOf { it.added }
         val removed = diffs.sumOf { it.removed }
-        return (if (added > 0) " +$added" else "") + (if (removed > 0) " -$removed" else "")
+        return listOfNotNull("+$added".takeIf { added > 0 }, "-$removed".takeIf { removed > 0 }).joinToString(" ")
     }
 
     private fun diffs(diffs: List<Diff>): List<Line> = diffs.flatMap { diff ->
@@ -156,6 +158,7 @@ class Transcript(private val conversation: Conversation) {
 
     private companion object {
         const val MAX_LINES = 500
+        const val SHORT_TITLE = 30
         const val MAX_WIDTH = 1_000
         const val MAX_CODE = 4_000
         const val CODE_LINES = 60

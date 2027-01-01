@@ -1,9 +1,11 @@
 package app.yond.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.text.format.DateUtils
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -17,9 +19,12 @@ import app.yond.Change
 import app.yond.Chat
 import app.yond.R
 import app.yond.app
+import app.yond.core.Limit
 import app.yond.core.Session
 import app.yond.core.Step
 import app.yond.core.clean
+import java.time.Instant
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -62,6 +67,7 @@ class ConversationActivity : Activity(), Chat.Listener {
             chat.send(text)
         }
         findViewById<View>(R.id.stop).setOnClickListener { chat.stop() }
+        findViewById<View>(R.id.usage).setOnClickListener { explainUsage() }
         findViewById<View>(R.id.error).setOnClickListener {
             chat.clearError()
             onStatus()
@@ -131,7 +137,36 @@ class ConversationActivity : Activity(), Chat.Listener {
         findViewById<TextView>(R.id.error).showIf(chat.error?.let(::clean))
         findViewById<TextView>(R.id.plan).showIf(plan(chat.plan))
         chat.takeReturned()?.let { input.setText(listOf(it, input.text.toString()).filter(String::isNotBlank).joinToString("\n\n")) }
+        showUsage()
         showQuestion()
+    }
+
+    private fun contextUsed() = chat.context?.let { if (it.used == 0L) 0 else (it.used * 100.0 / it.size).roundToInt().coerceAtLeast(1) }
+    private fun limit(kind: Limit.Kind) = chat.limits.find { it.kind == kind }
+
+    private fun showUsage() {
+        findViewById<View>(R.id.usage).visibility = if (chat.id != null) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.model).showIf(chat.model?.let(::clean))
+        findViewById<Meter>(R.id.usage_context).show(getString(R.string.usage_context), contextUsed())
+        findViewById<Meter>(R.id.usage_session).show(getString(R.string.usage_session), limit(Limit.Kind.SESSION)?.let { 100 - it.remaining })
+        findViewById<Meter>(R.id.usage_week).show(getString(R.string.usage_week), limit(Limit.Kind.WEEK)?.let { 100 - it.remaining })
+    }
+
+    private fun explainUsage() {
+        fun describe(title: Int, kind: Limit.Kind): String {
+            val limit = limit(kind) ?: return getString(R.string.usage_unknown, getString(title))
+            val used = getString(R.string.usage_used, getString(title), 100 - limit.remaining)
+            val resets = limit.resetsAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: return used
+            val flags = DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_ALL
+            return used + "\n" + getString(R.string.usage_resets, DateUtils.formatDateTime(this, resets, flags))
+        }
+        val context = chat.context?.let { getString(R.string.usage_tokens, contextUsed(), it.used, it.size) }
+            ?: getString(R.string.usage_unknown, getString(R.string.usage_context))
+        AlertDialog.Builder(this)
+            .setTitle(chat.model?.let(::clean))
+            .setMessage(listOf(context, describe(R.string.usage_session_long, Limit.Kind.SESSION), describe(R.string.usage_week_long, Limit.Kind.WEEK)).joinToString("\n\n"))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     private fun TextView.showIf(text: String?) {

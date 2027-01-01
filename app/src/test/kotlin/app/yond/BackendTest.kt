@@ -49,7 +49,7 @@ class BackendTest {
         when (it) {
             is Row.User -> "> ${it.text}" + if (it.sending) " …" else ""
             is Row.Said -> (it.block as Block.Paragraph).text.text
-            is Row.Call -> "* ${it.title}"
+            is Row.Call -> "* ${it.title} ${it.result}".trimEnd()
             is Row.Note -> "- ${it.text}"
         }
     }
