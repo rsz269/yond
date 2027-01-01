@@ -5,8 +5,8 @@
   </picture>
 </h1>
 
-yond lets you talk to a coding agent on your computer from your phone. It's a small daemon,
-an Android app and a terminal client. It's minimal but usable. It supports Antigravity (`agy acp`)
+yond lets you talk to a coding agent on your computer from your phone or browser. It's a small
+daemon, an Android app and a web client. It's minimal but usable. It supports Antigravity (`agy acp`)
 and Claude Code.
 
 It also does basic sandboxing and orchestration. Agents only get the folder you choose and the tools you
