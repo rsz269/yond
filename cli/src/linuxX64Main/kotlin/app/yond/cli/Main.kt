@@ -24,6 +24,7 @@ import kotlinx.coroutines.withTimeout
 
 private const val USAGE = """Usage:
   yond [new [FOLDER]]     start a conversation, in this folder unless you say otherwise
+  yond --agent NAME ...   the same with another agent, such as claude; `yond status` lists them
   yond open ID            go on with one; the first characters of its id are enough
   yond -c                 go on with the latest one in this folder
   yond list [--all]       show conversations, the latest first
@@ -63,11 +64,15 @@ fun main(args: Array<String>) {
     exitProcess(1)
 }
 
-private suspend fun run(args: List<String>, remote: Boolean) {
+private suspend fun run(given: List<String>, remote: Boolean) {
+    val option = given.indexOf("--agent")
+    val agent = if (option >= 0) given.getOrNull(option + 1) ?: throw Problem(USAGE) else null
+    val args = if (option >= 0) given.take(option) + given.drop(option + 2) else given
     val daemon = { if (!remote && exists(localSocket)) local() else remote() }
     val command = args.firstOrNull()
     when {
-        args.isEmpty() || (command == "new" && args.size <= 2) -> chat(daemon(), folder = args.getOrNull(1))
+        args.isEmpty() || (command == "new" && args.size <= 2) -> chat(daemon(), folder = args.getOrNull(1), agent = agent)
+        agent != null -> throw Problem(USAGE)
         command == "open" && args.size == 2 -> chat(daemon()) { find(it, args[1]) }
         args == listOf("-c") -> chat(daemon()) { sessions ->
             sessions.firstOrNull { it.cwd == currentFolder() } ?: throw Problem("There is no conversation in this folder yet.")
@@ -82,12 +87,14 @@ private suspend fun run(args: List<String>, remote: Boolean) {
     }
 }
 
-private suspend fun chat(endpoint: Endpoint, folder: String? = null, choose: ((List<Session>) -> Session)? = null) {
+private suspend fun chat(endpoint: Endpoint, folder: String? = null, agent: String? = null, choose: ((List<Session>) -> Session)? = null) {
     if (!Terminal.isPresent()) throw Problem("yond needs a terminal for this.")
     val cwd = folder?.let { if (it.startsWith("/")) it else fullPath(it) } ?: currentFolder()
     val id = connected(endpoint) { client ->
+        val known = (client.state.first() as? Client.State.Connected)?.banner?.agents.orEmpty()
+        if (agent != null && known.none { it.id == agent }) throw Problem("There is no such agent. There is: ${known.joinToString { it.id }}")
         val session = choose?.invoke(client.latest())
-        Chat(client, session?.id, session?.cwd ?: cwd, Terminal()).run()
+        Chat(client, session?.id, session?.cwd ?: cwd, Terminal(), agent).run()
     }
     if (id != null) println("To go on: yond open ${id.take(ID_LENGTH)}")
 }
@@ -132,4 +139,4 @@ private suspend fun show(endpoint: Endpoint) = withTimeout(30_000) {
 private fun describe(banner: Banner) = """
     yondd ${banner.version} on ${banner.serverName}
     agent: ${banner.agent ?: "none yet"}, ${if (banner.agentReady) "ready" else "not running"}
-""".trimIndent()
+""".trimIndent() + if (banner.agents.size > 1) "\nconversations with: " + banner.agents.joinToString { it.id } else ""

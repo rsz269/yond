@@ -1,7 +1,7 @@
 """
-What the agent may use of this computer: one folder of the user's, and what it needs to run.
+What the agents may use of this computer: one folder of the user's, and what they need to run.
 
-The agent runs in bubblewrap (`bwrap`), which needs no root. The daemon itself stays outside: it decides what the
+Each agent runs in bubblewrap (`bwrap`), which needs no root. The daemon itself stays outside: it decides what the
 agent may do and holds the devices' pairings, so the agent must not be able to reach into it.
 """
 
@@ -11,7 +11,8 @@ import os
 import shutil
 import subprocess
 import tomllib
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 log = logging.getLogger("yondd.sandbox")
@@ -30,26 +31,42 @@ ETC = (
     "nsswitch.conf passwd perl protocols resolv.conf services ssl timezone"
 ).split()
 
-# agy keeps its login and conversations here, for all that run it...
-AGENT_STATE = [".gemini"]
-# ...but also what it runs or obeys. An agy outside the sandbox must not get that from one inside.
-AGENT_SETTINGS = [
-    f".gemini/{name}"
-    for name in ("config", *(f"antigravity-cli/{name}" for name in ("settings.json", "bin", "builtin", "plugins", "skills", "plugin_cli_shims")))
-]
+AGENT_FOLDERS = (".gemini", ".claude")  # in the home folder
 
 
-class ConfigError(Exception):
+class ConfigError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class Home:
+    """What an agent gets of the user's home folder, apart from what the user lets all of them have."""
+
+    name: str = ""  # of the private folders that take the place of the rest
+    state: tuple[str, ...] = ()  # its login and conversations, which it shares with those that run outside...
+    settings: tuple[str, ...] = ()  # ...but it may not change what it runs or obeys: they would get that too
+    hidden: Callable[[Sandbox], list[Path]] = lambda sandbox: []  # folders in `state` that are not for it
+    programs: tuple[Path, ...] = ()
+    environment: dict[str, str] = field(default_factory=dict)
+
+
+AGY_HOME = Home(
+    state=(".gemini",),
+    settings=tuple(
+        f".gemini/{name}"
+        for name in ("config", *(f"antigravity-cli/{name}" for name in ("settings.json", "bin", "builtin", "plugins", "skills", "plugin_cli_shims")))
+    ),
+)
 
 
 @dataclass(frozen=True)
 class Sandbox:
     root: Path
-    private: Path  # the home folder that the agent sees, for caches and the like
+    data: Path  # where the agents' own home folders are, for caches and the like
     read_only: tuple[Path, ...] = ()
     docker: bool = False
     pictures: tuple[Path, ...] = ()  # where else the daemon may show pictures from; the agent gets nothing from it
+    claude: Path | None = None  # the folder where claude-agent-acp is installed
 
     @classmethod
     def load(cls, file: Path, data: Path) -> Sandbox:
@@ -60,18 +77,18 @@ class Sandbox:
             raise ConfigError(f"Say in {file} which folder the agent may use. For example:\n\n{EXAMPLE}") from None
         except (OSError, ValueError) as exc:
             raise ConfigError(f"{file}: {exc}") from None
-        if unknown := config.keys() - {"root", "read_only", "docker", "pictures"}:
+        if unknown := config.keys() - {"root", "read_only", "docker", "pictures", "claude"}:
             raise ConfigError(f"{file}: unknown setting: {', '.join(sorted(unknown))}")
-        root, docker = config.get("root"), config.get("docker", False)
+        root, docker, claude = config.get("root"), config.get("docker", False), config.get("claude")
         read_only, pictures = config.get("read_only", []), config.get("pictures", [])
         lists = isinstance(read_only, list) and isinstance(pictures, list) and all(isinstance(path, str) for path in (*read_only, *pictures))
-        if not isinstance(root, str) or not isinstance(docker, bool) or not lists:
-            raise ConfigError(f"{file}: `root` has to be a folder, `read_only` and `pictures` a list of them, and `docker` true or false")
+        if not isinstance(root, str) or not isinstance(docker, bool) or not isinstance(claude, str | None) or not lists:
+            raise ConfigError(f"{file}: `root` has to be a folder, `read_only` and `pictures` a list of them, `docker` true or false, and `claude` a folder")
 
         home = Path.home()
         secrets = [data, file.parent]
         paths = []
-        for name in (root, *read_only, *pictures):
+        for name in (root, *read_only, *pictures, *([claude] if claude else [])):
             path = Path(os.path.normpath(Path(name).expanduser()))
             if not path.is_absolute():
                 raise ConfigError(f"{file}: {name} has to start with / or ~/")
@@ -80,31 +97,46 @@ class Sandbox:
             if any(_overlap(path, secret) for secret in secrets):
                 raise ConfigError(f"{file}: {name} would give access to yondd's own files")
             paths.append(path)
-        if not paths[0].is_dir() or home.is_relative_to(paths[0]) or any(_overlap(paths[0], home / state) for state in AGENT_STATE):
+        if not paths[0].is_dir() or home.is_relative_to(paths[0]) or any(_overlap(paths[0], home / state) for state in AGENT_FOLDERS):
             raise ConfigError(f"{file}: `root` has to be a folder within your home folder or elsewhere, such as ~/projects")
+        adapter = paths.pop() if claude else None
+        if adapter and not (adapter / "node_modules/.bin/claude-agent-acp").exists():
+            raise ConfigError(f"{file}: there is no claude-agent-acp in {claude}; see backend/README.md")
         shown = len(paths) - len(pictures)
-        return cls(paths[0], data / "agent-home", tuple(paths[1:shown]), docker, tuple(paths[shown:]))
+        return cls(paths[0], data, tuple(paths[1:shown]), docker, tuple(paths[shown:]), adapter)
 
-    @property
-    def tmp(self) -> Path:
+    def private(self, home: Home = AGY_HOME) -> Path:
+        """The home folder that the agent sees."""
+        return self.data / "-".join(filter(None, ("agent-home", home.name)))
+
+    def tmp(self, home: Home = AGY_HOME) -> Path:
         """What the agent sees as /tmp. Outside, so that we can show the pictures it leaves there."""
-        return self.private.with_name("agent-tmp")
+        return self.data / "-".join(filter(None, ("agent-tmp", home.name)))
 
     def clear_tmp(self) -> None:
         """For when no agent runs."""
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        for folder in self.data.glob("agent-tmp*"):
+            shutil.rmtree(folder, ignore_errors=True)
 
     def allows(self, cwd: str) -> bool:
         """Whether the agent can work in this folder."""
         path, root = Path(os.path.normpath(cwd)), self.root.resolve()
         return (path.is_relative_to(self.root) or path.is_relative_to(root)) and path.resolve().is_relative_to(root)
 
+    def folders(self) -> list[str]:
+        """The root and the folders in it, except hidden ones."""
+        try:
+            found = [str(each) for each in self.root.iterdir() if not each.name.startswith(".") and each.is_dir() and self.allows(str(each))]
+        except OSError:
+            found = []
+        return [str(self.root), *sorted(found, key=str.lower)]
+
     def name(self, cwd: str) -> str:
         """An allowed folder, as seen from the root, which is ''."""
         name = str(Path(cwd).resolve().relative_to(self.root.resolve()))
         return "" if name == "." else name
 
-    def command(self, agent: list[str]) -> list[str]:
+    def command(self, agent: list[str], given: Home = AGY_HOME) -> list[str]:
         """The command line that runs `agent` inside."""
         bwrap = shutil.which("bwrap")
         if not bwrap:
@@ -113,7 +145,8 @@ class Sandbox:
         if not program:
             raise ConfigError(f"There is no {agent[0]}")
         home = Path.home()
-        for folder in (self.private, self.tmp):
+        private, tmp = self.private(given), self.tmp(given)
+        for folder in (private, tmp):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
 
         args = [bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent"]
@@ -126,15 +159,17 @@ class Sandbox:
                 args += ["--ro-bind", str(source), str(source)]
         for source in [Path("/etc", name) for name in ETC] + sorted(Path("/etc").glob("java*")):
             args += ["--ro-bind-try", str(source), str(source)]
-        args += ["--proc", "/proc", "--dev", "/dev", "--bind", str(self.tmp), "/tmp", "--tmpfs", "/var/tmp", "--dir", "/run"]
+        args += ["--proc", "/proc", "--dev", "/dev", "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--dir", "/run"]
 
-        args += ["--bind", str(self.private), str(home)]
-        for state in AGENT_STATE:
+        args += ["--bind", str(private), str(home)]
+        for state in given.state:
             args += ["--bind-try", str(home / state), str(home / state)]
-        for settings in AGENT_SETTINGS:
+        for hidden in given.hidden(self):
+            args += ["--tmpfs", str(hidden)]
+        for settings in given.settings:
             args += ["--ro-bind-try", str(home / settings), str(home / settings)]
         args += _at_both_names("--bind", self.root)
-        for path in (*self.read_only, Path(program)):
+        for path in (*self.read_only, *given.programs, *([self.claude] if self.claude and given.name == "claude" else []), Path(program)):
             args += _at_both_names("--ro-bind", path)
         if self.docker:
             args += ["--bind", "/run/docker.sock", "/run/docker.sock", "--symlink", "/run", "/var/run"]
@@ -143,6 +178,7 @@ class Sandbox:
         args += ["--clearenv"]
         environment = {"HOME": str(home), "PATH": self._path(program), "SHELL": "/bin/bash", "TERM": "xterm-256color", "LANG": "C.UTF-8"}
         environment |= {name: value for name, value in os.environ.items() if name in ("USER", "LOGNAME", "LANG", "TZ") or name.startswith("LC_")}
+        environment |= given.environment
         for name, value in environment.items():
             args += ["--setenv", name, value]
         return [*args, "--chdir", str(self.root), "--", program, *agent[1:]]

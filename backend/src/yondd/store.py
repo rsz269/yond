@@ -64,6 +64,8 @@ class Store:
         if "settings" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
             # What was chosen here for the model and so on, by option id. The agent forgets it when it restarts.
             self.db.execute("ALTER TABLE sessions ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
+        if "agent" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT 'agy'")  # the only one until then
         self.db.execute("INSERT OR IGNORE INTO meta VALUES ('server_id', ?)", (str(uuid.uuid4()),))
 
     def get_meta(self, key: str) -> str | None:
@@ -81,13 +83,15 @@ class Store:
     def sessions(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM sessions WHERE NOT deleted ORDER BY updated_at DESC, id").fetchall()
 
-    def add_session(self, id: str, cwd: str, *, title: str | None = None, updated_at: str | None = None, imported: bool = False) -> None:
+    def add_session(
+        self, id: str, cwd: str, agent: str, *, title: str | None = None, updated_at: str | None = None, imported: bool = False
+    ) -> None:
         """Adds a session, or brings a known one up to date. A deleted one stays deleted."""
         self.db.execute(
-            """INSERT INTO sessions (id, cwd, title, updated_at, imported) VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO sessions (id, cwd, agent, title, updated_at, imported) VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT (id) DO UPDATE SET
                    title = coalesce(excluded.title, title), updated_at = max(excluded.updated_at, updated_at)""",
-            (id, cwd, title, updated_at or now(), imported),
+            (id, cwd, agent, title, updated_at or now(), imported),
         )
 
     def update_session(self, id: str, **values) -> None:
@@ -95,6 +99,11 @@ class Store:
             values[name] = json.dumps(values[name])
         columns = ", ".join(f"{name} = ?" for name in values)
         self.db.execute(f"UPDATE sessions SET {columns} WHERE id = ?", (*values.values(), id))
+
+    def forget_lost(self, agent: str, there: set[str]) -> None:
+        """Drops what the agent no longer has, unless we have it ourselves."""
+        lost = [session["id"] for session in self.sessions() if session["agent"] == agent and not session["imported"] and session["id"] not in there]
+        self.db.executemany("DELETE FROM sessions WHERE id = ?", [(id,) for id in lost])
 
     def delete_session(self, id: str) -> None:
         self.clear_events(id)

@@ -10,6 +10,7 @@ import app.yond.R
 import app.yond.app
 import app.yond.core.Client
 import app.yond.core.ConnectionException.Reason
+import app.yond.core.Folder
 import app.yond.core.Session
 import app.yond.core.clean
 
@@ -30,7 +31,8 @@ fun Activity.show(layout: Int, list: Int = 0) {
 }
 
 /** Where a conversation is, as seen from the folder that the agent is confined to. That one goes by its own name. */
-val Session.place: String get() = clean(folder?.ifEmpty { cwd.trimEnd('/').substringAfterLast('/') } ?: cwd)
+val Session.place: String get() = Folder(cwd, folder ?: cwd).place
+val Folder.place: String get() = clean(name.ifEmpty { cwd.trimEnd('/').substringAfterLast('/') })
 
 /** What to say about the connection; null if all is well. */
 fun Activity.connectionProblem(state: Client.State?): String? = when (state) {

@@ -6,13 +6,15 @@ import os
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
 
 import segno
 
-from . import tls
+from . import claude, tls
+from .agents import agy, claude_code
 from .hub import Hub
 from .sandbox import ConfigError, Sandbox
 from .server import start_local_server, start_server
@@ -68,10 +70,14 @@ async def serve(args) -> None:
         sandbox = Sandbox.load(config_file(), home())
         sandbox.clear_tmp()
         sandbox.check()
-        log.info("the agent may use %s", sandbox.root)
+        log.info("the agents may use %s", sandbox.root)
     store = open_store()
     context = tls.server_context(*tls.ensure_certificate(home()))
-    hub = Hub(store, shlex.split(args.agent), sandbox=sandbox)
+    profiles = [agy(shlex.split(args.agent))]
+    if sandbox and sandbox.claude:
+        claude.find_program()  # or it would only show when somebody wants to use it
+        profiles.append(claude_code(sandbox.claude))
+    hub = Hub(store, profiles, sandbox=sandbox)
     server = await start_server(hub, args.host, args.port, context)
     local = await start_local_server(hub, home() / "yondd.sock")  # after the port, which a second daemon fails to get
     port = server.sockets[0].getsockname()[1]
@@ -88,6 +94,14 @@ async def serve(args) -> None:
         for listening in (server, local):
             listening.close()
             await listening.wait_closed()
+
+
+def login(args) -> None:
+    sandbox = Sandbox.load(config_file(), home())
+    if not sandbox.claude:
+        raise ConfigError(f"Say in {config_file()} where claude-agent-acp is: claude = FOLDER")
+    given = claude.home()
+    raise SystemExit(subprocess.run(sandbox.command([str(given.programs[0]), "auth", "login"], given)).returncode)
 
 
 def pair(args) -> None:
@@ -124,6 +138,9 @@ def main() -> None:
     command.add_argument("--no-sandbox", action="store_true", help="let the agent use all that you can, whatever the configuration says")
     command.add_argument("--verbose", action="store_true")
     command.set_defaults(run=lambda args: asyncio.run(serve(args)))
+
+    command = commands.add_parser("login", help="sign in to Claude, for the one that yondd runs; those in your terminals have another login")
+    command.set_defaults(run=login)
 
     command = commands.add_parser("pair", help="create a link that pairs a phone")
     command.add_argument("--address", help="this computer's address as the phone sees it (default: its LAN address)")

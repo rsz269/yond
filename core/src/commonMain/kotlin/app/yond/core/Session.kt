@@ -59,8 +59,14 @@ data class Session(
     }
 }
 
+/** Where a conversation can take place: its full path, and as seen from the folder that the agents are confined to. */
+data class Folder(val cwd: String, val name: String)
+
 /** What can be chosen for a conversation, such as its model. */
-class Setting(val id: String, val value: String?, val choices: List<Choice>) {
+class Setting(val id: String, val kind: Kind?, val value: String?, val choices: List<Choice>) {
+    /** What agents have in common, though each has its own ids. */
+    enum class Kind { MODEL, THINKING, MODE }
+
     class Choice(val value: String, val name: String)
 }
 

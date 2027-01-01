@@ -6,6 +6,7 @@ import os
 import pytest
 from PIL import Image
 
+from yondd.agents import agy
 from yondd.pictures import NoPicture, carry_over, prepare, read
 
 
@@ -125,7 +126,7 @@ def test_pictures_from_tools(daemon):
     from yondd.hub import Hub
     from yondd.store import Store
 
-    hub = Hub(Store(daemon.path / "db"), ["true"])
+    hub = Hub(Store(daemon.path / "db"), [agy(["true"])])
     text = {"type": "content", "content": {"type": "text", "text": "x"}}
     after = hub._slim("s", {"sessionUpdate": "tool_call", "content": [text, {"type": "content", "content": block(png())}]})
     assert after["content"][0] == text

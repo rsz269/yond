@@ -131,9 +131,21 @@ class Client(
         }
     }
 
-    /** Starts a conversation in a folder on the daemon's computer. */
-    suspend fun newSession(cwd: String): Session {
-        val answer = socket().call("session/new", buildJsonObject { put("cwd", cwd) })
+    /** The folder that the agents are confined to and those in it. None if they are not confined. */
+    suspend fun folders(): List<Folder> {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        return socket.call("_yond/folders").list("folders").orEmpty().mapNotNull {
+            Folder(it.text("cwd") ?: return@mapNotNull null, it.text("folder").orEmpty())
+        }
+    }
+
+    /** Starts a conversation in a folder on the daemon's computer, with one of its [Banner.agents] or else the first. */
+    suspend fun newSession(cwd: String, agent: String? = null): Session {
+        val params = buildJsonObject {
+            put("cwd", cwd)
+            if (agent != null) put("agent", agent)
+        }
+        val answer = socket().call("session/new", params)
         return Session.fromJson(answer.obj("session")) ?: throw ConnectionException(Reason.PROTOCOL, "unexpected answer")
     }
 
@@ -263,7 +275,13 @@ class Client(
 
     private fun settings(answer: JsonObject) = answer.list("configOptions").orEmpty().mapNotNull { option ->
         val choices = option.list("options").orEmpty().mapNotNull { choice -> choice.text("value")?.let { Setting.Choice(it, choice.text("name") ?: it) } }
-        option.text("id")?.let { Setting(it, option.text("currentValue"), choices) }
+        val kind = when (option.text("category")) {
+            "model" -> Setting.Kind.MODEL
+            "thought_level" -> Setting.Kind.THINKING
+            "mode" -> Setting.Kind.MODE
+            else -> null
+        }
+        option.text("id")?.let { Setting(it, kind, option.text("currentValue"), choices) }
     }
 
     /** Has the daemon look whether the conversation has gone on in a terminal. Followers are told. */

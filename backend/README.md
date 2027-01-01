@@ -1,7 +1,7 @@
 # yondd
 
-Runs an [ACP](https://agentclientprotocol.com) coding agent and lets paired phones talk to it. For now the
-agent is `agy acp`.
+Runs [ACP](https://agentclientprotocol.com) coding agents and lets paired phones talk to them: `agy acp`, and Claude
+Code if it is [set up](#claude).
 
 It adds what ACP over stdio lacks for use from a phone:
 
@@ -22,7 +22,34 @@ It adds what ACP over stdio lacks for use from a phone:
 
 **A paired phone can make the agent run commands on this computer.** Pair only your own, and revoke lost ones.
 
-## What the agent can use
+## Claude
+
+Claude Code does not speak ACP, so this needs [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp),
+which runs the `claude` you have installed, and Node.js 22:
+
+    mkdir -p ~/.local/opt/claude-agent-acp && cd ~/.local/opt/claude-agent-acp
+    npm install --omit=optional @agentclientprotocol/claude-agent-acp@0.120.1
+
+Then add to `config.toml`, with Node.js among `read_only` if it is in your home folder:
+
+    claude = "~/.local/opt/claude-agent-acp"
+
+Restart `yondd`, and sign in once:
+
+    yondd login
+
+- **It has a login of its own**, apart from that of the `claude` in your terminals. Claude Code renews its login under
+  locks that do not reach into the sandbox, so with a shared one both could end up logged out. Use counts towards your
+  plan as usual. Check [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance) before you offer this to others.
+- **It runs only while it is used**, and stops after five minutes without. Commands that it has left running in the
+  background end then too. With one conversation open it takes about 300 MB.
+- **Conversations are shared** with the `claude` in your terminals, in `~/.claude/projects`: those from the folder that
+  the agents may use. Claude Code deletes old ones after a while; what `yondd` has of them stays.
+- **Your settings apply**, such as `CLAUDE.md`, skills and hooks, but hooks fail if they run programs that the sandbox
+  does not have. Only the mode is ours: it edits without asking but asks before commands, unless you choose otherwise.
+  MCP servers that you have added for yourself are missing, since they are kept in `~/.claude.json`.
+
+## What the agents can use
 
 `~/.config/yondd/config.toml` says so, and `yondd` does not start without it:
 
@@ -31,12 +58,14 @@ It adds what ACP over stdio lacks for use from a phone:
     docker = false                                 # true lets it do anything, as root
     pictures = ["~/Pictures"]                      # where else yondd may show pictures from; the agent gets nothing from it
 
-The agent runs in [bubblewrap](https://github.com/containers/bubblewrap), as you and without root. Apart from the above it has:
+Each agent runs in [bubblewrap](https://github.com/containers/bubblewrap), as you and without root. Apart from the above it has:
 
 - `/usr`, and of `/etc` what programs commonly need, read-only;
-- a home folder of its own for caches, kept in `~/.local/share/yond/agent-home`, and a `/tmp` of its own, emptied when `yondd` starts;
+- a home folder of its own for caches, kept in `~/.local/share/yond/agent-home*`, and a `/tmp` of its own, emptied when `yondd` starts;
 - `~/.gemini`, where `agy` keeps its login and conversations; its settings and plugins there read-only, since an
-  `agy` outside uses them too. `agy` cannot update itself from inside.
+  `agy` outside uses them too. `agy` cannot update itself from inside. Only `agy` gets these;
+- Claude instead gets `~/.claude/projects`, without the conversations from other folders, and your settings in
+  `~/.claude` read-only. Conversations that you start in other folders while it runs are visible to it until it stops.
 
 It does not have the rest of your home folder, `yondd`'s own data, other programs' processes, or sockets such as
 Docker's, D-Bus's, the SSH agent's and X11's (the last needs Linux 6.12). `yondd` itself is outside, where the agent
@@ -44,7 +73,8 @@ cannot answer its own permission requests. With `_yond/accept_all` on, which is 
 looks at those: then this sandbox is all that limits the agent.
 
 It still has the network, including services on this computer and your home network, everything in `root`, and all
-of `agy`'s conversations. It can leave things in `root` that you run later, such as a git hook.
+of `agy`'s conversations. It can leave things in `root` that you run later, such as a git hook,
+or hooks in a project's `.claude/settings.json`.
 
 Sessions in other folders are not listed, and cannot be continued.
 `--no-sandbox` turns all of this off.
@@ -55,6 +85,9 @@ They can be read but not written to, and what is said there shows when one opens
 keeps a session in memory and saves over what another `agy` has added, so two at once would lose messages. For the same
 reason `yondd` gets such a session from a new `agy`, and restarts its own before going on with it. It recognizes them by
 `agy`'s files: `presence/*.lock`, and the `steps` in `conversations/*.db`.
+
+Claude Code looks anew whenever it opens a session, so there nothing has to restart. `yondd` only reads a session until
+somebody writes to it, since merely opening one adds to its file. It recognizes them by `~/.claude/sessions/*.json`.
 
 ## Tests
 
@@ -80,9 +113,10 @@ instead: the same protocol over plain `ws://`, with no pairing.
 
 | Method | |
 |---|---|
-| `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` |
-| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, `terminal` if it is open in an `agy` in a terminal, `agent` is the name of the agent that has it, `model` and `thinking` once known, and `folder`, which is `cwd` as seen from the folder the agent may use |
-| `session/new {cwd}` | Answers like subscribe. The session starts in the mode `accept-edits`, if the agent has it: it edits files without asking, but still asks before commands. `cwd` can be relative to the folder the agent may use |
+| `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` is the first agent, and `agents: [{id, name}]` are all |
+| `_yond/folders` | Where a session can take place: `folders: [{cwd, folder}]`, the folder that the agents may use and those in it. Empty without a sandbox |
+| `session/list` | All sessions, also those started elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, `terminal` if it is open in a terminal, `agent` is the name of the agent that has it, `model` and `thinking` once known, and `folder`, which is `cwd` as seen from the folder the agent may use |
+| `session/new {cwd, agent?}` | Answers like subscribe. `agent` is an id from `initialize`; without, it is the first. The session starts in the mode `accept-edits` (`acceptEdits` with Claude), if the agent has it: it edits files without asking, but still asks before commands. `cwd` can be relative to the folder the agent may use |
 | `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
 | `session/cancel {sessionId}` | |
 | `_yond/session/options {sessionId}` | The model, thinking level and mode, with what there is to choose from: ACP's `configOptions`. Besides the agent's, `_yond/accept_all` is `on` if `yondd` allows by itself whatever the agent asks permission for, once each time. Questions with several ways to allow still go to the user |
@@ -90,7 +124,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
 | `_yond/session/unsubscribe {sessionId}` | |
 | `_yond/session/refresh {sessionId}` | Looks whether the session has gone on in a terminal. Subscribing does so too |
-| `_yond/usage {sessionId}` | What is left of the quota for the session's model: `limits: [{kind, remaining, resetsAt}]`, with `kind` `session` or `week`, `remaining` in percent and `resetsAt` if known. Comes from `agy`'s `/usage`, which uses none of it |
+| `_yond/usage {sessionId}` | What is left of the quota for the session's model: `limits: [{kind, remaining, resetsAt}]`, with `kind` `session` or `week`, `remaining` in percent and `resetsAt` if known. Comes from `agy`'s `/usage`, which uses none of it. Claude's are as of the last time a session of its was open |
 | `_yond/picture {sessionId, path or blob, height?}` | A picture as `{mimeType, data}`, with `data` in base64. `path` is one that the agent mentions, full or from the session's folder; it has to be in the agent's `root` or `/tmp`, in `agy`'s folder for this session, or in one of `pictures`. `blob` is one within the session. With `height`, a small version, that high at most and three times as wide |
 | `_yond/session/delete {sessionId}` | Deletes the daemon's record and hides the session. `agy` keeps its own copy: ACP cannot delete it |
 | `_yond/permission/answer {sessionId, requestId, optionId}` | The first answer counts |
@@ -107,6 +141,5 @@ instead: the same protocol over plain `ws://`, with no pairing.
 
 ## Known limits
 
-- A session's history is imported from `agy` once. What is later added to it from a terminal is known to the
-  agent but does not show up here.
-- One agent process serves all sessions, so a crash interrupts every running turn.
+- One process of an agent serves all its sessions, so a crash interrupts every running turn.
+- Of the pictures in a session from elsewhere, only the latest 64 MB are kept.

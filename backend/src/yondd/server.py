@@ -86,12 +86,19 @@ class Client:
                     "protocolVersion": 1,
                     "agentInfo": {"name": "yondd", "version": "0.1.0"},
                     "agentCapabilities": hub.agent.info.get("agentCapabilities", {}),
-                    "_meta": {**describe(hub.store), "agent": self._agent_state()},
+                    "_meta": {
+                        **describe(hub.store),
+                        "agent": self._agent_state(),
+                        "agents": [{"id": id, "name": hub.name(id) or id} for id in hub.profiles],
+                    },
                 }
             case "session/list":
                 return {"sessions": await hub.list_sessions()}
+            case "_yond/folders":
+                box = hub.sandbox
+                return {"folders": [{"cwd": cwd, "folder": box.name(cwd)} for cwd in box.folders()] if box else []}
             case "session/new":
-                return await hub.new_session(params["cwd"])
+                return await hub.new_session(params["cwd"], params.get("agent"))
             case "session/prompt":
                 return await hub.prompt(params["sessionId"], params["prompt"], params.get("messageId"))
             case "session/cancel":

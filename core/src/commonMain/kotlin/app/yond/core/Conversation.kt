@@ -283,6 +283,10 @@ class Conversation(cwd: String? = null) {
         call.output = content.mapNotNull { it.obj("content").text("text") }.joinToString("\n").let {
             if (it.startsWith("Command exited with code ")) it.substringAfter("\n\nCommand output:\n", it) else it // agy's
         }
+        FENCED.matchEntire(call.output)?.let { found -> // Claude's
+            call.output = found.groupValues[3]
+            found.groupValues[2].toIntOrNull()?.let { call.exitCode = it }
+        }
         val parts = LinkedHashMap<String, ArrayList<Diff.Part>>()
         for (part in content) {
             if (part.text("type") != "diff") continue
@@ -305,5 +309,10 @@ class Conversation(cwd: String? = null) {
             else -> Step.Status.WAITING
         }
         Step(it.text(title).orEmpty(), status)
+    }
+
+    private companion object {
+        /** All of it in a block of code, which may begin with how the command ended. */
+        val FENCED = Regex("(`{3,})[a-z]*\\n(?:Exit code (\\d+)(?:\\n|(?=\\n`)))?([\\s\\S]*?)\\n?\\1\\s*")
     }
 }

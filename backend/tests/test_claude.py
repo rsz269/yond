@@ -1,0 +1,166 @@
+"""Two agents at once, and what is different with Claude."""
+
+import asyncio
+import json
+import os
+import subprocess
+
+from conftest import FAKE_AGENT
+
+from yondd import claude
+from yondd.agents import Profile
+
+LINE = {"type": "user", "uuid": "u1"}
+
+
+class Claude:
+    def __init__(self, path, **more):
+        self.path, self.open, self.marks, self.version = path, set(), {}, 0
+        self.profile = Profile(
+            "claude", "Claude", [*FAKE_AGENT, "claude"], on_demand=True, terminals=lambda: set(self.open), marks=self.marks.get,
+            version=lambda: self.version, reads=True, new={"mode": "accept-edits"}, default={"mode": "accept-edits"}, **more,
+        )  # fmt: skip
+
+    def state(self):
+        file = self.path / "agent.json.claude"
+        return json.loads(file.read_text()) if file.exists() else {"starts": 0, "sessions": {}}
+
+    def write(self, session, cwd, *said):
+        """As the claude in a terminal does."""
+        state = self.state()
+        state["sessions"][session] = {"cwd": str(cwd), "title": "Elsewhere", "history": [["user_message_chunk", each] for each in said]}
+        (self.path / "agent.json.claude").write_text(json.dumps(state))
+        self.marks[session] = str(said)
+        self.version += 1
+
+
+def texts(daemon, session):
+    return [event["content"]["text"] for row in daemon.store.events(session, 0, -1) if "content" in (event := json.loads(row["data"]))]
+
+
+async def test_side_by_side(daemon):
+    claude = Claude(daemon.path)
+    async with daemon.running(others=[claude.profile]), daemon.phone() as phone:
+        await phone.until(lambda p: daemon.hub.agent.ready)
+        assert (await phone.call("initialize"))["_meta"]["agents"] == [{"id": "agy", "name": "fake"}, {"id": "claude", "name": "Claude"}]
+        first = (await phone.call("session/new", cwd=str(daemon.project)))["session"]
+        assert first["_meta"]["agent"] == "fake" and claude.state()["starts"] == 0  # not before somebody wants it
+        second = (await phone.call("session/new", cwd=str(daemon.project), agent="claude"))["session"]
+        assert second["_meta"]["agent"] == "Claude" and second["sessionId"] == "c1"
+        for session in (first, second):
+            await phone.prompt(session["sessionId"], "hi")
+            assert texts(daemon, session["sessionId"])[-1] == "hi"
+        assert {each["_meta"]["agent"] for each in (await phone.call("session/list"))["sessions"]} == {"fake", "Claude"}
+        assert (await phone.error("session/new", cwd=str(daemon.project), agent="other"))["code"] == -32602
+        limits = (await phone.call("_yond/usage", sessionId="c1"))["limits"]
+        assert [(each["kind"], each["remaining"]) for each in limits] == [("session", 88), ("week", 12)]
+
+        # One that dies does not take the other along.
+        waiting = phone.prompt(first["sessionId"], "wait")
+        async with asyncio.timeout(5):
+            while "waiting" not in texts(daemon, first["sessionId"]):
+                await asyncio.sleep(0.01)
+        await phone.prompt("c1", "crash")
+        await phone.prompt("c1", "again")
+        assert texts(daemon, "c1")[-1] == "again" and not waiting.done()
+        await phone.call("session/cancel", sessionId=first["sessionId"])
+        await waiting
+
+
+async def test_it_runs_only_while_used(daemon):
+    claude = Claude(daemon.path)
+    async with daemon.running(others=[claude.profile], idle_after=0.2, ping_interval=0.05), daemon.phone() as phone:
+        agent = daemon.hub.agents["claude"]
+        await phone.call("session/new", cwd=str(daemon.project), agent="claude")
+        waiting = phone.prompt("c1", "wait")
+        await asyncio.sleep(0.5)
+        assert agent.ready and not waiting.done()
+        await phone.call("session/cancel", sessionId="c1")
+        await waiting
+        async with asyncio.timeout(5):
+            while agent.ready or agent._process.returncode is None:
+                await asyncio.sleep(0.02)
+        assert daemon.hub.agent.ready
+        assert (await phone.call("_yond/usage", sessionId="c1"))["limits"] == []  # which is no reason to start it
+        await phone.prompt("c1", "back")
+        assert texts(daemon, "c1")[-1] == "back" and claude.state()["starts"] == 2
+
+
+async def test_signed_out(daemon):
+    claude = Claude(daemon.path)
+    async with daemon.running(others=[claude.profile]), daemon.phone() as phone:
+        await phone.call("session/new", cwd=str(daemon.project), agent="claude")
+        answer = await phone.prompt("c1", "sign in")
+        assert "yondd login" in answer["result"]["error"]["message"]
+        await phone.prompt("c1", "again")
+        assert texts(daemon, "c1")[-1] == "again" and claude.state()["starts"] == 2
+
+
+async def test_its_terminals(daemon):
+    claude = Claude(daemon.path)
+    claude.write("c9", daemon.project, "one")
+    claude.open.add("c9")
+    async with daemon.running(others=[claude.profile]), daemon.phone() as phone:
+        found = (await phone.call("session/list"))["sessions"]
+        assert [(each["sessionId"], each["title"], each["_meta"].get("terminal")) for each in found] == [("c9", "Elsewhere", True)]
+        await phone.call("_yond/session/subscribe", sessionId="c9")
+        assert texts(daemon, "c9") == ["one"]  # without opening it: that would write to it
+        assert (await phone.raw("session/prompt", sessionId="c9", prompt=[{"type": "text", "text": "x"}]))["error"]["code"] == -32012
+        options = (await phone.call("_yond/session/options", sessionId="c9"))["configOptions"]
+        assert [each["id"] for each in options] == ["_yond/accept_all"]
+
+        claude.open.clear()
+        await phone.prompt("c9", "two")
+        options = (await phone.call("_yond/session/options", sessionId="c9"))["configOptions"]
+        assert next(each["currentValue"] for each in options if each["id"] == "mode") == "accept-edits"  # whatever its own settings say
+        starts = claude.state()["starts"]
+        claude.marks["c9"] = "more"  # somebody went on with it in a terminal
+        await phone.call("_yond/session/refresh", sessionId="c9")
+        await phone.prompt("c9", "three")
+        assert claude.state()["starts"] == starts and claude.state()["reads"] == 2  # which needs no restart
+
+
+async def test_what_it_no_longer_has(daemon):
+    claude = Claude(daemon.path)
+    claude.write("c8", daemon.project, "one")
+    claude.write("c9", daemon.project, "one")
+    async with daemon.running(others=[claude.profile]), daemon.phone() as phone:
+        await phone.call("session/list")
+        await phone.call("_yond/session/refresh", sessionId="c8")
+        (daemon.path / "agent.json.claude").write_text(json.dumps({"starts": 1, "sessions": {}}))  # it deletes old ones
+        await daemon.hub.agents["claude"].restart()
+        claude.version += 1
+        assert [each["sessionId"] for each in (await phone.call("session/list"))["sessions"]] == ["c8"]  # which we have
+
+
+def test_open_sessions(tmp_path):
+    start = open("/proc/self/stat").read().rsplit(")", 1)[1].split()[19]
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    for name, about in {
+        "1": {"pid": os.getpid(), "sessionId": "open", "procStart": start},
+        "2": {"pid": os.getpid(), "sessionId": "another process", "procStart": "1"},
+        "3": {"pid": ended.pid, "sessionId": "ended", "procStart": "1"},
+        "4": {},
+    }.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(about))
+    (tmp_path / "5.json").write_text("{")
+    assert claude.open_sessions(tmp_path) == {"open"} and claude.open_sessions(tmp_path / "none") == set()
+
+
+def test_fingerprint(tmp_path):
+    file = tmp_path / "-p/a-1.jsonl"
+    file.parent.mkdir()
+
+    def mark(*lines):
+        file.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return claude.fingerprint("a-1", tmp_path)
+
+    assert mark() is None and mark({"type": "mode"}) is None
+    assert mark(LINE) == "u1" == mark(LINE, {"type": "mode"}, {"type": "system", "uuid": "x"}, {"type": "user", "uuid": "y", "isSidechain": True})
+    assert mark(LINE, {"type": "assistant", "uuid": "u2", "text": "x" * 2_000_000}) == "u2"
+    assert mark(LINE, {"type": "mode", "text": "x" * 2_000_000}) == "u1"
+    with open(file, "a") as opened:
+        opened.write('{"type":"assistant","uuid":"half')
+    assert claude.fingerprint("a-1", tmp_path) == "u1"
+    assert claude.fingerprint("../a", tmp_path) is None and claude.fingerprint("b", tmp_path) is None

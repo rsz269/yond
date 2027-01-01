@@ -40,6 +40,7 @@ class Attached(val data: Attachment) {
 class Chat internal constructor(
     id: String?,
     private val cwd: String,
+    private val agent: String?, // for a new one
     private val backend: Backend,
     private val cache: Cache,
     parent: CoroutineScope,
@@ -364,7 +365,7 @@ class Chat internal constructor(
 
     /** Makes sure that the conversation exists, and returns its id. */
     private suspend fun start(live: Live): String = creating.withLock {
-        id ?: live.client.newSession(cwd).id.also {
+        id ?: live.client.newSession(cwd, agent).id.also {
             id = it
             isNew = true
             backend.started(this, it)

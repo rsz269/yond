@@ -15,57 +15,87 @@ import logging
 import os
 import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 
-from . import pictures, rpc, usage
+from . import claude, pictures, rpc, usage
 from .agent import Agent, AgentUnavailable
+from .agents import Profile
 from .diffs import compact
 from .rpc import RpcError
 from .sandbox import Sandbox, scope_sockets
 from .store import Store, now
-from .terminals import agent_folder, fingerprint, open_sessions
 
 log = logging.getLogger("yondd.hub")
 
 CONFIG_KEYS = ("models", "modes", "configOptions")
 USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
 TERMINALS_CHECK = 2.0  # seconds; only while a client is connected
-NAMES = {"agy": "Antigravity"}  # what people call the agents, by program
-AUTO_ACCEPT = {"mode": "accept-edits"}  # what new sessions start with, if the agent has it
 ACCEPT_ALL = "_yond/accept_all"  # a setting of our own: we answer the agent's permission requests ourselves
-ORDER = ("model", "thought_level", "mode")  # which levels there are depends on the model
+ORDER = ("model", "thought_level", "effort", "mode")  # which levels there are depends on the model
+SIGNED_OUT = -32000  # ACP's "authentication required"
+IDLE = 300.0  # seconds after which an agent that runs on demand stops
+LIST_WAIT = 3.0  # seconds; a list does not wait longer for one agent
+MAX_IMPORTED = 64 * 1024 * 1024  # bytes of pictures to keep of a session's history, the latest first
+
+
+class _Import:
+    """What has come of a session's history so far."""
+
+    def __init__(self):
+        self.updates: list[dict] = []
+        self.blobs: deque[tuple[str, bytes]] = deque()
+        self.size = 0
+
+    def keep(self, id: str, data: bytes) -> None:
+        self.blobs.append((id, data))
+        self.size += len(data)
+        while self.size > MAX_IMPORTED and len(self.blobs) > 1:
+            self.size -= len(self.blobs.popleft()[1])
 
 
 class Hub:
     def __init__(
         self,
         store: Store,
-        command: list[str],
+        profiles: list[Profile],
         *,
         sandbox: Sandbox | None = None,
-        terminals: Callable[[], set[str]] = open_sessions,
-        marks: Callable[[str], str | None] = fingerprint,
+        idle_after: float = IDLE,
         **agent_options,
     ):
+        """The first of the agents is the one that clients get if they do not say which."""
         self.store = store
         self.sandbox = sandbox
-        self._agent_name = NAMES.get(os.path.basename(command[0]))
+        self.profiles = {profile.id: profile for profile in profiles}
         if sandbox:
-            command = sandbox.command(command)
             agent_options["before_exec"] = scope_sockets
-        self.agent = Agent(command, on_update=self._on_update, on_request=self._on_request, on_state=self._on_agent_state, **agent_options)
+
+        def make(profile: Profile, **more) -> Agent:
+            command = (lambda: sandbox.command(profile.command, profile.home())) if sandbox else profile.command
+            return Agent(command, on_update=self._on_update, on_request=self._on_request, **agent_options, **more)
+
+        self._new_agent = make
+        self.agents = {
+            profile.id: make(
+                profile,
+                on_state=self._on_agent_state,
+                on_notice=self._on_notice,
+                idle_after=idle_after if profile.on_demand else None,
+            )
+            for profile in profiles
+        }
+        self.agent = self.agents[profiles[0].id]
         self.listeners: set[Callable[[str | None], None]] = set()  # called with a session id, or None for the agent
         self._loaded: dict[str, tuple[int, str | None]] = {}  # session id -> the agent generation that has it, and as of which mark
-        self._importing: dict[str, list[dict]] = {}  # session id -> what has come of its history
-        self._mark = marks
-        self._new_agent = lambda: Agent(command, on_update=self._on_update, on_request=self._on_request, **agent_options)
+        self._importing: dict[str, _Import] = {}  # by session id
+        self._versions: dict[str, object] = {}  # of the agents' lists of sessions, as we last got them
+        self._syncing: dict[str, asyncio.Task] = {}  # by agent
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._new_events: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
         self._tasks: set[asyncio.Task] = set()
-        self._look_for_terminals = terminals
         self._terminals: set[str] = set()  # the sessions open in one
         # The quota is asked for in a session of its own, which nobody gets to see.
         self._usage_session: str | None = store.get_meta("usage_session")
@@ -74,6 +104,7 @@ class Hub:
         self._usage: dict[str, list[dict]] = {}
         self._usage_until = 0.0
         self._usage_lock = asyncio.Lock()
+        self._claude_limits: list[dict] = json.loads(store.get_meta("claude_limits") or "[]")
         self._decoders = asyncio.Semaphore(2)  # large pictures take much memory
         self._compact_stored()
         # Turns that were running when the daemon last stopped.
@@ -86,11 +117,33 @@ class Hub:
     async def run(self) -> None:
         watching = asyncio.create_task(self._watch_terminals())
         try:
-            await self.agent.run()
+            async with asyncio.TaskGroup() as running:
+                for agent in self.agents.values():
+                    running.create_task(agent.run())
         finally:
             watching.cancel()
             # The agent is gone, so the turns end now; let them write that down.
             await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def _profile(self, session) -> Profile:
+        if found := self.profiles.get(session["agent"]):
+            return found
+        raise AgentUnavailable("yondd is not set up for the agent that has this conversation.")
+
+    def _agent(self, session) -> Agent:
+        return self.agents[self._profile(session).id]
+
+    def name(self, agent: str) -> str | None:
+        """What people call it."""
+        if not (profile := self.profiles.get(agent)):
+            return None
+        return profile.name or self.agents[agent].info.get("agentInfo", {}).get("name")
+
+    def _look_for_terminals(self) -> set[str]:
+        return {id for profile in self.profiles.values() for id in profile.terminals()}
+
+    def _mark(self, session) -> str | None:
+        return self._profile(session).marks(session["id"])
 
     # Reading
 
@@ -109,7 +162,7 @@ class Hub:
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
                 **({"terminal": True} if id in self._terminals else {}),
-                **({"agent": agent} if (agent := self._agent_name or self.agent.info.get("agentInfo", {}).get("name")) else {}),
+                **({"agent": agent} if (agent := self.name(session["agent"])) else {}),
                 **({"model": model} if model else {}),
                 **({"thinking": thinking} if thinking else {}),
                 **({"folder": self.sandbox.name(session["cwd"])} if self.sandbox and self._allows(session["cwd"]) else {}),
@@ -118,26 +171,47 @@ class Hub:
 
     async def list_sessions(self) -> list[dict]:
         """
-        All sessions where the agent can work, including those started outside yond. Answers from memory if the agent
-        is down.
+        All sessions where the agents can work, including those started outside yond. Answers from memory for an agent
+        that is down, or slow: then what else there is follows as changes.
         """
         self._check_terminals()
-        if self.agent.ready:
-            try:
-                cursor = None
-                while True:
-                    page = await self.agent.request("session/list", {"cursor": cursor} if cursor else {}, timeout=10)
-                    for found in page.get("sessions", []):
-                        if found["sessionId"] == self._usage_session:
-                            continue
-                        self.store.add_session(found["sessionId"], found["cwd"], title=found.get("title"), updated_at=found.get("updatedAt"))
-                    cursor = page.get("nextCursor")
-                    if not cursor:
-                        break
-            except (RpcError, TimeoutError) as exc:
-                log.warning("could not list the agent's sessions: %s", exc or "timeout")
-        shown = [session for session in self.store.sessions() if self._allows(session["cwd"])]
+        for id in self.agents:
+            if id not in self._syncing:
+                self._syncing[id] = task = asyncio.create_task(self._sync(id))
+                self._keep(task)
+                task.add_done_callback(lambda _, id=id: self._syncing.pop(id, None))
+        if self._syncing:
+            await asyncio.wait(list(self._syncing.values()), timeout=LIST_WAIT)
+        shown = [session for session in self.store.sessions() if session["agent"] in self.profiles and self._allows(session["cwd"])]
         return [summary for session in shown if (summary := self.summary(session["id"]))]
+
+    async def _sync(self, id: str) -> None:
+        """Gets the agent's list of sessions."""
+        profile, agent = self.profiles[id], self.agents[id]
+        version = profile.version() if profile.version else None
+        if (version is not None and version == self._versions.get(id)) or not (agent.ready or profile.on_demand):
+            return  # not worth starting it
+        listed: set[str] = set()
+        try:
+            cursor = None
+            while True:
+                page = await agent.request("session/list", {"cursor": cursor} if cursor else {}, timeout=10)
+                for found in page.get("sessions", []):
+                    if found["sessionId"] == self._usage_session:
+                        continue
+                    listed.add(found["sessionId"])
+                    before = self.store.session(found["sessionId"])
+                    self.store.add_session(found["sessionId"], found["cwd"], id, title=found.get("title"), updated_at=found.get("updatedAt"))
+                    after = self.store.session(found["sessionId"])
+                    if after and (not before or tuple(before) != tuple(after)):
+                        self._changed(found["sessionId"])
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            self.store.forget_lost(id, listed)
+            self._versions[id] = version
+        except (RpcError, TimeoutError) as exc:
+            log.warning("could not list the sessions of %s: %s", id, exc or "timeout")
 
     def _allows(self, cwd: str) -> bool:
         return not self.sandbox or self.sandbox.allows(cwd)
@@ -161,11 +235,14 @@ class Hub:
 
     async def usage(self, id: str) -> list[dict]:
         """The limits that apply to the session's model. Empty if the agent does not tell."""
+        session = self._require(id)
+        if session["agent"] == "claude":
+            return await self._ask_claude_limits(self._agent(session))
         _, model, _ = _model(json.loads(self._require(id)["config"]))
         if not model:  # not opened yet, or just now
             await self.open(id)
             _, model, _ = _model(json.loads(self._require(id)["config"]))
-        if not model or not usage.supported(self.agent.info):
+        if not model or self._agent(session) is not self.agent or not usage.supported(self.agent.info):
             return []
         async with self._usage_lock:
             if time.monotonic() >= self._usage_until:
@@ -176,6 +253,24 @@ class Hub:
                 self._usage = usage.parse("".join(self._usage_said))
                 self._usage_until = time.monotonic() + USAGE_AGE
             return usage.of_model(self._usage, model)
+
+    async def _ask_claude_limits(self, agent: Agent) -> list[dict]:
+        """It can only ask with a session open, so otherwise this is as of the last time."""
+        if agent.ready and any(self._is_loaded(id) for id in self._loaded if (one := self.store.session(id)) and one["agent"] == "claude"):
+            try:
+                self._keep_claude_limits(await agent.request("quota/status", {}, timeout=10))
+            except (RpcError, TimeoutError) as exc:
+                log.warning("could not ask for Claude's limits: %s", exc or "timeout")
+        return [limit for limit in self._claude_limits if limit["resetsAt"] and limit["resetsAt"] > now()]
+
+    def _keep_claude_limits(self, status: dict) -> None:
+        if limits := claude.limits(status):
+            self._claude_limits = limits
+            self.store.set_meta("claude_limits", json.dumps(limits))
+
+    def _on_notice(self, method: str, params: dict) -> None:
+        if method == "quota/status_update":
+            self._keep_claude_limits(params)
 
     async def _open_usage_session(self) -> None:
         if self._usage_generation == self.agent.generation:
@@ -197,17 +292,20 @@ class Hub:
 
     # Acting
 
-    async def new_session(self, cwd: str) -> dict:
+    async def new_session(self, cwd: str, agent: str | None = None) -> dict:
+        profile = self.profiles.get(agent) if agent else next(iter(self.profiles.values()))
+        if not profile:
+            raise RpcError(rpc.INVALID_PARAMS, f"No such agent: {agent}")
         asked = cwd
         if self.sandbox:
             cwd = os.path.normpath(self.sandbox.root / cwd)  # which leaves a full path as it is
         if not os.path.isabs(cwd) or not os.path.isdir(cwd):
             raise RpcError(rpc.INVALID_PARAMS, f"Not a folder on this computer: {asked}")
         self._require_allowed(cwd)
-        answer = await self.agent.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
+        answer = await self.agents[profile.id].request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
         id = answer["sessionId"]
-        self.store.add_session(id, cwd, imported=True)
-        self.store.update_session(id, settings=AUTO_ACCEPT)
+        self.store.add_session(id, cwd, profile.id, imported=True)
+        self.store.update_session(id, settings=profile.new)
         async with self._locks[id]:
             await self._has_opened(id, None, answer)
         self._changed(id)
@@ -236,10 +334,13 @@ class Hub:
         self._count_turn(id, +1)
         ended: dict = {"stopReason": "interrupted"}
         try:
-            answer = await self.agent.request("session/prompt", {"sessionId": id, "prompt": prompt})
+            answer = await self._agent(self._require(id)).request("session/prompt", {"sessionId": id, "prompt": prompt})
             ended = {"stopReason": answer.get("stopReason")}
             return answer
         except RpcError as exc:
+            if exc.code == SIGNED_OUT and self._require(id)["agent"] == "claude":
+                exc = RpcError(exc.code, "Claude is not signed in here. Run `yondd login` on the computer, then try again.")
+                self._keep(asyncio.create_task(self.agents["claude"].restart()))  # so that it looks again
             ended = {"stopReason": "interrupted" if isinstance(exc, AgentUnavailable) else "error", "error": exc.to_json()}
             return ended
         finally:
@@ -253,12 +354,18 @@ class Hub:
         self._require(id)
         self._cancel_permissions(id)
         if self._is_loaded(id):
-            await self.agent.notify("session/cancel", {"sessionId": id})
+            await self._agent(self._require(id)).notify("session/cancel", {"sessionId": id})
 
     async def options(self, id: str) -> dict:
         """The model and other settings, with what there is to choose from."""
         if not json.loads(self._require(id)["config"]).get("configOptions"):
             await self.open(id)
+        if not json.loads(self._require(id)["config"]).get("configOptions"):  # the agent can read a session without opening it
+            try:
+                await self._load(id)
+            except RpcError as exc:
+                if exc.code != rpc.IN_USE:
+                    raise
         session = self._require(id)
         ours = {
             "id": ACCEPT_ALL,
@@ -297,14 +404,15 @@ class Hub:
         return await self.options(id)
 
     async def _set_option(self, id: str, option: str, value: str) -> None:
-        answer = await self.agent.request("session/set_config_option", {"sessionId": id, "configId": option, "value": value}, timeout=30)
+        answer = await self._agent(self._require(id)).request("session/set_config_option", {"sessionId": id, "configId": option, "value": value}, timeout=30)
         self._keep_config(id, answer)
 
     async def _has_opened(self, id: str, mark: str | None, answer: dict) -> None:
         """The running agent has the session now, with settings of its own. Brings back what was chosen."""
-        self._loaded[id] = (self.agent.generation, mark)
+        session = self._require(id)
+        self._loaded[id] = (self._agent(session).generation, mark)
         self._keep_config(id, answer)
-        chosen = json.loads(self._require(id)["settings"])
+        chosen = self._profile(session).default | json.loads(session["settings"])
         for option in sorted(chosen, key=lambda name: ORDER.index(name) if name in ORDER else len(ORDER)):
             config = json.loads(self._require(id)["config"])
             if _values(config).get(option) == chosen[option] or chosen[option] not in _choices(config, option):
@@ -323,11 +431,12 @@ class Hub:
             raise pictures.NoPicture("The picture is no longer there.")
         if height is not None:
             height = int(height)
-        box = self.sandbox
-        folders = [*([box.root, *box.pictures] if box else [Path(session["cwd"])]), *agent_folder(id)]
+        box, profile = self.sandbox, self._profile(session)
+        folders = [*([box.root, *box.pictures] if box else [Path(session["cwd"])]), *profile.folder(id)]
+        tmp = box.tmp(profile.home()) if box else None
 
         def work() -> tuple[str, bytes]:
-            found = data if data is not None else pictures.read(str(path), session["cwd"], folders, box.tmp if box else None)
+            found = data if data is not None else pictures.read(str(path), session["cwd"], folders, tmp)
             return pictures.prepare(found, height)
 
         async with self._decoders:
@@ -345,14 +454,11 @@ class Hub:
     async def delete(self, id: str) -> None:
         """Forgets a session. The agent keeps its own copy, which it has no way to delete, but it is never shown again."""
         await self.cancel(id)
-        self.store.delete_session(id)
+        session = self._require(id)
         was_loaded = self._is_loaded(id)
-        self._loaded.pop(id, None)
+        self.store.delete_session(id)
         if was_loaded:
-            try:
-                await self.agent.request("session/close", {"sessionId": id}, timeout=10)
-            except (RpcError, TimeoutError) as exc:
-                log.warning("could not close session: %s", exc or "timeout")
+            await self._close(session)
         self._wake(id)
         self._changed(id)
 
@@ -378,13 +484,24 @@ class Hub:
         raise RpcError(rpc.NOT_FOUND, f"No such session: {id}")
 
     def _is_loaded(self, id: str) -> bool:
-        return self.agent.ready and id in self._loaded and self._loaded[id][0] == self.agent.generation
+        if id not in self._loaded or not (session := self.store.session(id)):
+            return False
+        agent = self._agent(session)
+        return agent.ready and self._loaded[id][0] == agent.generation
+
+    async def _close(self, session) -> None:
+        """Has the agent put the session away."""
+        self._loaded.pop(session["id"], None)
+        try:
+            await self._agent(session).request("session/close", {"sessionId": session["id"]}, timeout=10)
+        except (RpcError, TimeoutError) as exc:
+            log.warning("could not close session: %s", exc or "timeout")
 
     def _is_outdated(self, session) -> bool:
         """Whether the conversation has gone on without us."""
         if not session["imported"]:
             return True
-        mark = self._mark(session["id"])
+        mark = self._mark(session)
         return not session["open_turns"] and mark is not None and mark != session["mark"]
 
     def _compact_stored(self) -> None:
@@ -403,7 +520,7 @@ class Hub:
         """After a turn of ours: what the agent has now is what we have. Unless a terminal may have had a hand in it."""
         if id in self._look_for_terminals():
             return
-        mark = self._mark(id)
+        mark = self._mark(self._require(id))
         self.store.update_session(id, mark=mark)
         if id in self._loaded:
             self._loaded[id] = (self._loaded[id][0], mark)
@@ -417,39 +534,49 @@ class Hub:
             if id in self._terminals:
                 raise RpcError(rpc.IN_USE, "This conversation is open in a terminal. Close it there to go on with it here.")
             if self._is_loaded(id):
-                mark = self._mark(id)
+                mark = self._mark(session)
                 if session["open_turns"] or mark is None or mark == self._loaded[id][1]:
                     return
-                if any(each["open_turns"] for each in self.store.sessions()):
+                if self._profile(session).reads:
+                    await self._close(session)
+                elif any(each["open_turns"] for each in self.store.sessions() if each["agent"] == session["agent"]):
                     raise RpcError(
                         rpc.IN_USE,
                         "This conversation has gone on in a terminal. To catch up, the agent has to restart, but it is working on another one.",
                     )
-                log.info("restarting the agent, since session %s has gone on in a terminal", id)
-                await self.agent.restart()
+                else:
+                    log.info("restarting the agent, since session %s has gone on in a terminal", id)
+                    await self._agent(session).restart()
             if self._is_outdated(session):
                 await self._import(id)
             if not self._is_loaded(id):
-                mark = self._mark(id)
-                answer = await self.agent.request("session/resume", self._params(session), timeout=120)
+                mark = self._mark(session)
+                answer = await self._agent(session).request("session/resume", self._params(session), timeout=120)
                 await self._has_opened(id, mark, answer)
 
     async def _import(self, id: str) -> None:
         """Gets the session's history from the agent, in place of what we have."""
         session = self._require(id)
         self._require_allowed(session["cwd"])
-        mark = self._mark(id)
-        ours = False
-        self._importing[id] = []
+        mark = self._mark(session)
+        profile, agent = self._profile(session), self._agent(session)
+        ours, answer = False, {}
+        if profile.reads and self._is_loaded(id):
+            await self._close(session)
+        self._importing[id] = got = _Import()
         try:
             # An agent process that has had it once does not look again, and one that has it now would be outdated soon.
-            if self._is_loaded(id) or id in self._look_for_terminals():
-                answer = await self._ask_new_agent("session/load", self._params(session))
+            if profile.reads:
+                await agent.request("_session/read", {"sessionId": id}, timeout=300)
+            elif self._is_loaded(id) or id in self._look_for_terminals():
+                answer = await self._ask_new_agent(profile, "session/load", self._params(session))
             else:
-                answer = await self.agent.request("session/load", self._params(session), timeout=300)  # replays every update
+                answer = await agent.request("session/load", self._params(session), timeout=300)  # replays every update
                 ours = True
             known = [json.loads(event["data"]) for event in self.store.events(id, 0, -1)]
-            self.store.replace_events(id, pictures.carry_over(known, self._importing[id]))
+            self.store.replace_events(id, pictures.carry_over(known, got.updates))
+            for blob, data in got.blobs:
+                self.store.add_blob(id, blob, data)
         except TimeoutError:
             raise AgentUnavailable("The agent took too long to load the conversation.") from None
         finally:
@@ -462,8 +589,8 @@ class Hub:
         self._wake(id)
         self._changed(id)  # what was told meanwhile lacked things
 
-    async def _ask_new_agent(self, method: str, params: dict) -> dict:
-        agent = self._new_agent()
+    async def _ask_new_agent(self, profile: Profile, method: str, params: dict) -> dict:
+        agent = self._new_agent(profile)
         running = asyncio.create_task(agent.run())
         try:
             return await agent.request(method, params, timeout=300)
@@ -494,10 +621,11 @@ class Hub:
             case "config_option_update":
                 self._keep_config(id, update)
                 self._changed(id)
-            case "available_commands_update" | "current_mode_update":
+            case "available_commands_update" | "current_mode_update" | "cursor_update":
                 pass  # the first is long, and no client shows it yet; the second is among the options too
             case _ if id in self._importing:
-                self._importing[id].append(self._slim(id, update))
+                got = self._importing[id]
+                got.updates.append(pictures.detach(compact(update), got.keep))
             case _ if session["imported"]:
                 self._append(id, update)
 

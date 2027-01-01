@@ -148,6 +148,8 @@ class RpcSocketTest {
         suspend fun bannerFrom(json: String) = open(answering { send("""{"id":1,"result":$json}""") }).run { try { banner() } finally { close() } }
         val common = """"agentInfo":{"name":"yondd","version":"2"},"_meta":{"serverId":"S","serverName":"box","agent":"""
         assertEquals(Banner("S", "box", "2", true, "agy 1"), bannerFrom("""{$common{"ready":true,"name":"agy","version":"1"}}}"""))
+        val agents = ""","agents":[{"id":"claude","name":"Claude"},{}]}}"""
+        assertEquals(listOf(Banner.Agent("claude", "Claude")), bannerFrom("""{$common{"ready":false}$agents""").agents)
         assertEquals(Banner("S", "box", "2", false, null), bannerFrom("""{$common{"ready":false}}}"""))
         assertFails(Reason.PROTOCOL) { bannerFrom("{}") }
     }

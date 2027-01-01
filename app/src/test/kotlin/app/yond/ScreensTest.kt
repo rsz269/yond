@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.RadioButton
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -105,6 +106,13 @@ class ScreensTest {
         return start(SessionsActivity::class.java)
     }
 
+    private fun newConversation(sessions: Activity): AlertDialog {
+        val before = ShadowDialog.getLatestDialog()
+        shadowOf(sessions).clickMenuItem(1)
+        until("the folders") { ShadowDialog.getLatestDialog() !== before }
+        return ShadowDialog.getLatestDialog() as AlertDialog
+    }
+
     private fun follow(activity: Activity): Intent = shadowOf(activity).nextStartedActivity
 
     @Test fun fromPairingToAnAnswer() {
@@ -115,8 +123,8 @@ class ScreensTest {
         val sessions = pairByLink()
         shows(sessions, "No conversations yet")
 
-        // With nothing to choose from, a folder has to be typed.
-        shadowOf(sessions).clickMenuItem(1)
+        newConversation(sessions).getButton(AlertDialog.BUTTON_NEUTRAL).performClick() // to type a folder
+        shadowOf(Looper.getMainLooper()).idle()
         val dialog = ShadowDialog.getLatestDialog() as AlertDialog
         views(dialog.window!!.decorView).filterIsInstance<EditText>().single().setText("project")
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -393,6 +401,36 @@ class ScreensTest {
         assertTrue(!working()) // it waits for us
         tap(conversation, "Allow")
         until("the end") { !working() && conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
+    }
+
+    @Test fun anotherAgent() {
+        daemon.start()
+        val sessions = pairByLink()
+        shows(sessions, "No conversations yet")
+        for (i in 1..30) File(daemon.home, "prj/many-$i").mkdir()
+        val dialog = newConversation(sessions)
+        val agents = views(dialog.window!!.decorView).filterIsInstance<RadioButton>()
+        assertEquals(listOf("fake" to true, "Claude" to false), agents.map { it.text.toString() to it.isChecked })
+        agents[1].performClick()
+        val folders = (0 until dialog.listView.count).map { dialog.listView.getItemAtPosition(it).toString() }
+        assertEquals(32, folders.size)
+        assertEquals("prj", folders[0])
+        dialog.listView.run { performItemClick(null, folders.indexOf("project"), 0) }
+        shadowOf(Looper.getMainLooper()).idle()
+        val conversation = start(ConversationActivity::class.java, follow(sessions))
+        type(conversation, "hi")
+        shows(conversation, "you said hi")
+        shows(conversation, "Session 12%")
+        shows(start(SessionsActivity::class.java), "Claude · ")
+
+        // Next time it is the one to begin with, and the folder can be chosen.
+        val again = newConversation(sessions)
+        assertEquals("project", again.listView.getItemAtPosition(0).toString()) // the last one used
+        assertEquals("Claude", views(again.window!!.decorView).filterIsInstance<RadioButton>().single { it.isChecked }.text.toString())
+        val decor = again.window!!.decorView
+        val whole = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+        decor.draw(Canvas(whole))
+        File("build/screens/new.png").outputStream().use { whole.compress(Bitmap.CompressFormat.PNG, 90, it) }
     }
 
     @Test @Config(qualifiers = "+night") fun logoAtNight() {

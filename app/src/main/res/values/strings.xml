@@ -17,6 +17,7 @@
     <string name="status_asks">Needs an answer</string>
 
     <string name="new_session">New</string>
+    <string name="agent_title">Agent</string>
     <string name="folder_title">In which folder?</string>
     <string name="folder_other">Another…</string>
     <string name="folder_hint">folder or /full/path</string>

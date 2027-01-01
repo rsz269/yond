@@ -1,0 +1,137 @@
+"""
+Claude Code, through claude-agent-acp.
+
+It keeps each conversation in a file, `~/.claude/projects/FOLDER/ID.jsonl`. We share these with the `claude` in
+terminals, but not its login: Claude Code renews that under locks that do not reach into our sandbox, and if two did so
+at once, both could end up logged out. So ours has a login of its own; see `yondd login`.
+"""
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+
+from .sandbox import ConfigError, Home, Sandbox
+
+ADAPTER = "node_modules/.bin/claude-agent-acp"
+READ_SIZE = 256 * 1024
+MAX_HEAD = 4 * 1024 * 1024
+CWD = re.compile(rb'"cwd":("(?:[^"\\]|\\.)*")')
+
+
+def folder() -> Path:
+    return Path.home() / ".claude"
+
+
+def find_program() -> Path:
+    """The installed `claude`. Updates put another one in its place."""
+    found = shutil.which("claude") or shutil.which(Path.home() / ".local/bin/claude")
+    if not found:
+        raise ConfigError("There is no `claude`")
+    return Path(found).resolve()
+
+
+def home() -> Home:
+    """What it gets of the user's home folder. Its settings are also those of the `claude` in terminals."""
+    program = find_program()
+    settings = ("settings.json", "CLAUDE.md", "agents", "commands", "output-styles", "plugins", "rules", "skills")
+    return Home(
+        name="claude",
+        state=(".claude/projects",),
+        settings=tuple(f".claude/{name}" for name in settings),
+        hidden=hidden_projects,
+        programs=(program,),
+        environment={"CLAUDE_CODE_EXECUTABLE": str(program), "DISABLE_AUTOUPDATER": "1"},
+    )
+
+
+def hidden_projects(sandbox: Sandbox, projects: Path | None = None) -> list[Path]:
+    """The folders with conversations from where the agent may not work."""
+    root = re.sub(r"[^A-Za-z0-9]", "-", str(sandbox.root))  # how Claude Code names them
+    try:
+        folders = [each for each in (projects or folder() / "projects").iterdir() if each.is_dir()]
+    except OSError:
+        return []
+    return [each for each in folders if not (sandbox.allows(cwd) if (cwd := _cwd(each)) else each.name == root or each.name.startswith(f"{root}-"))]
+
+
+def _cwd(project: Path) -> str | None:
+    """Where the conversations in this folder were started. Its name does not tell for sure."""
+    for file in project.glob("*.jsonl"):
+        try:
+            with open(file, "rb") as opened:
+                if found := CWD.search(opened.read(MAX_HEAD)):
+                    return json.loads(found[1])
+        except OSError, ValueError:
+            continue
+    return None
+
+
+def open_sessions(sessions: Path | None = None) -> set[str]:
+    """Each running `claude` says in a file which conversation it has. Ours does so elsewhere."""
+    found = set()
+    for file in (sessions or folder() / "sessions").glob("*.json"):
+        try:
+            about = json.loads(file.read_text())
+            # Its number may since have gone to another process, but not with the same start.
+            started = Path("/proc", str(int(about["pid"])), "stat").read_text().rsplit(")", 1)[1].split()[19]
+            if started == str(about.get("procStart", started)):
+                found.add(about["sessionId"])
+        except OSError, ValueError, KeyError, TypeError, IndexError:
+            continue
+    return found
+
+
+def fingerprint(id: str, projects: Path | None = None) -> str | None:
+    """The id of the last message. Not the file's size or time: merely opening a conversation adds other things to it."""
+    file = _file(id, projects or folder() / "projects")
+    if not file:
+        return None
+    try:
+        with open(file, "rb") as opened:
+            end = opened.seek(0, os.SEEK_END)
+            size = READ_SIZE
+            while True:
+                start = max(0, end - size)
+                opened.seek(start)
+                lines = opened.read(end - start).split(b"\n")
+                for line in reversed(lines if start == 0 else lines[1:]):
+                    if mark := _message_id(line):
+                        return mark
+                if start == 0:
+                    return None
+                size *= 4
+    except OSError:
+        return None
+
+
+def _message_id(line: bytes) -> str | None:
+    if b'"uuid"' not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except ValueError:  # it is being written
+        return None
+    return record.get("uuid") if record.get("type") in ("user", "assistant") and not record.get("isSidechain") else None
+
+
+def _file(id: str, projects: Path) -> Path | None:
+    return next(projects.glob(f"*/{id}.jsonl"), None) if re.fullmatch(r"[A-Za-z0-9-]+", id) else None
+
+
+def version(projects: Path | None = None) -> tuple:
+    """Changes whenever something about the conversations may have."""
+    return tuple(sorted((str(file), file.stat().st_mtime_ns) for file in (projects or folder() / "projects").glob("*/*.jsonl") if file.exists()))
+
+
+def limits(status: dict) -> list[dict]:
+    """From the adapter's `quota/status`: of the plan, what all models share."""
+    kinds = {"five_hour": "session", "seven_day": "week"}
+    return [
+        {"kind": kinds[meter["meterId"]], "remaining": max(0, round(100 - meter["usedPercent"])), "resetsAt": meter.get("resetsAt")}
+        for pool in status.get("pools", [])
+        if pool.get("poolId") == "plan"
+        for meter in pool.get("meters", [])
+        if meter.get("meterId") in kinds and "usedPercent" in meter
+    ]

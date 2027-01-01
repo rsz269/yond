@@ -55,7 +55,7 @@ class ConversationActivity : Activity(), Chat.Listener {
         show(R.layout.screen_conversation)
         actionBar?.setDisplayHomeAsUpEnabled(true)
         val cwd = intent.getStringExtra(EXTRA_CWD).orEmpty()
-        chat = lastNonConfigurationInstance as Chat? ?: app.backend.chat(savedInstanceState?.getString(EXTRA_ID) ?: intent.getStringExtra(EXTRA_ID), cwd)
+        chat = lastNonConfigurationInstance as Chat? ?: app.backend.chat(savedInstanceState?.getString(EXTRA_ID) ?: intent.getStringExtra(EXTRA_ID), cwd, intent.getStringExtra(EXTRA_AGENT))
 
         adapter = RowAdapter(chat)
         list = findViewById(R.id.list)
@@ -309,12 +309,14 @@ class ConversationActivity : Activity(), Chat.Listener {
         private const val EXTRA_ID = "id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_CWD = "cwd"
+        private const val EXTRA_AGENT = "agent"
 
         /** Takes the title along, so that it is right from the first frame. */
         fun intent(context: Context, session: Session): Intent =
             intent(context, session.cwd).putExtra(EXTRA_ID, session.id).putExtra(EXTRA_TITLE, session.title)
 
-        /** For a new one in a folder. */
-        fun intent(context: Context, cwd: String): Intent = Intent(context, ConversationActivity::class.java).putExtra(EXTRA_CWD, cwd)
+        /** For a new one in a folder, with one of the daemon's agents. */
+        fun intent(context: Context, cwd: String, agent: String? = null): Intent =
+            Intent(context, ConversationActivity::class.java).putExtra(EXTRA_CWD, cwd).putExtra(EXTRA_AGENT, agent)
     }
 }

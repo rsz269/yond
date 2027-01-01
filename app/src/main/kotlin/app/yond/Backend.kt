@@ -2,6 +2,7 @@ package app.yond
 
 import app.yond.core.Client
 import app.yond.core.ConnectionException
+import app.yond.core.Folder
 import app.yond.core.PairedServer
 import app.yond.core.PairingLink
 import app.yond.core.Picture
@@ -100,10 +101,10 @@ class Backend(
         if (cache != null) scope.launch(io) { cache.deleteAll() }
     }
 
-    /** The conversation [id], or a new one in the folder [cwd]. Call [Chat.release] when it is no longer shown. */
-    fun chat(id: String?, cwd: String): Chat {
+    /** The conversation [id], or a new one in the folder [cwd], with [agent]. Call [Chat.release] when it is no longer shown. */
+    fun chat(id: String?, cwd: String, agent: String? = null): Chat {
         chats[id]?.let { return it.also(Chat::retain) }
-        val chat = Chat(id, cwd, this, checkNotNull(cache) { "not paired" }, scope, io)
+        val chat = Chat(id, cwd, agent, this, checkNotNull(cache) { "not paired" }, scope, io)
         if (id != null) chats[id] = chat
         chat.retain()
         return chat
@@ -111,6 +112,19 @@ class Backend(
 
     internal fun started(chat: Chat, id: String) { chats[id] = chat }
     internal fun ended(chat: Chat) { chats.values.remove(chat) }
+
+    /** Where a new conversation can take place: first where there are some, the latest first, then everywhere else. */
+    suspend fun folders(): List<Folder> {
+        val used = sessions.value.orEmpty().map { Folder(it.cwd, it.folder ?: it.cwd) }
+        val all = try {
+            withTimeoutOrNull(FOLDERS_MS) { _client.value?.folders() }
+        } catch (_: ConnectionException) {
+            null
+        } catch (_: RpcException) { // an older daemon
+            null
+        }
+        return (used + all.orEmpty()).distinctBy { it.cwd }
+    }
 
     /** Fails with a [ConnectionException] or an [RpcException]. */
     suspend fun delete(id: String) {
@@ -205,6 +219,7 @@ class Backend(
 
     private companion object {
         const val REFRESH_MS = 15_000L
+        const val FOLDERS_MS = 3_000L
         const val THUMBNAIL_HEIGHT = 400 // pixels
     }
 }

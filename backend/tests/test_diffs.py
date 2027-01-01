@@ -2,6 +2,7 @@ import json
 import random
 import time
 
+from yondd.agents import agy
 from yondd.diffs import compact
 from yondd.hub import Hub
 from yondd.store import Store
@@ -35,6 +36,23 @@ def test_what_stays_as_it_is():
     once = compact(edit("a\nb\n", "a\nc\n"))
     assert compact(once) == once
     assert compact({"toolCall": edit("a\n", "b\n")})["toolCall"] == compact(edit("a\n", "b\n"))
+
+
+def test_claudes_repetitions():
+    def call(**more):
+        return {"sessionUpdate": "tool_call_update", "toolCallId": "1", **more}
+
+    def text(text):
+        return {"type": "content", "content": {"type": "text", "text": text}}
+
+    about = {"claudeCode": {"toolResponse": {"originalFile": "long"}}}
+    command = call(_meta=about, rawInput={"command": "ls", "description": "List"}, content=[text("List")])
+    assert compact(command) == call(_meta={}, rawInput={"command": "ls", "description": "List"}, content=[])
+    assert compact(call(_meta=about, content=[text("a")], rawOutput="a")) == call(_meta={}, content=[text("a")])
+    assert compact(call(_meta=about, rawInput={"file_path": "/f", "content": "long"})) == call(_meta={}, rawInput={"file_path": "/f"})
+    assert compact(call(rawOutput={"exit_code": 1})) == call(rawOutput={"exit_code": 1})
+    usage = {"sessionUpdate": "usage_update", "used": 1, "size": 2}
+    assert compact(usage | {"cost": {}, "_meta": {}}) == usage
 
 
 def test_the_parts_make_the_same_change():
@@ -71,13 +89,13 @@ def test_big_rewrites_do_not_take_long():
 
 def test_what_was_stored_before(tmp_path):
     store = Store(tmp_path / "db")
-    store.add_session("a", "/p", imported=True)
-    store.add_session("b", "/p", imported=True)
+    store.add_session("a", "/p", "agy", imported=True)
+    store.add_session("b", "/p", "agy", imported=True)
     for update in (edit(text(*range(1000)), text(*range(1001))), {"sessionUpdate": "plan"}):
         store.append("a", update)
     store.append("b", {"sessionUpdate": "plan"})
     for _ in range(2):
-        Hub(store, ["true"])
+        Hub(store, [agy(["true"])])
         kinds = [json.loads(event["data"])["sessionUpdate"] for event in store.events("a", 0, 10)]
         assert kinds == ["_yond/history_replaced", "tool_call", "plan"]
         assert len(store.events("a", 0, 10)[1]["data"]) < 300 and store.last_seq("a") == 5 and store.last_seq("b") == 1

@@ -6,7 +6,8 @@
 </h1>
 
 yond lets you talk to a coding agent on your computer from your phone. It's a small daemon,
-an Android app and a terminal client. It's minimal but usable. For now it only supports `agy acp`.
+an Android app and a terminal client. It's minimal but usable. It supports Antigravity (`agy acp`)
+and Claude Code.
 
 I made it because I couldn't install Google's Antigravity Android app where I live.
 

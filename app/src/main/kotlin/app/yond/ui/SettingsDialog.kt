@@ -22,29 +22,36 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
     private val acceptAll: Switch = view.findViewById(R.id.accept_all)
 
     init {
-        for ((id, setting) in LISTS) view.findViewById<Spinner>(id).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+        for ((id, kind) in LISTS) view.findViewById<Spinner>(id).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>, item: View?, position: Int, row: Long) {
-                val now = find(setting) ?: return
+                val now = find(kind) ?: return
                 val chosen = now.choices.getOrNull(position)?.value ?: return
-                if (chosen != now.value) chat.choose(setting, chosen) // or it is only us who show it
+                if (chosen != now.value) chat.choose(now.id, chosen) // or it is only us who show it
             }
             override fun onNothingSelected(parent: AdapterView<*>) = Unit
         }
-        accept.setOnClickListener { chat.choose(MODE, if (accept.isChecked) ACCEPT else ASK) }
+        accept.setOnClickListener {
+            val mode = find(Setting.Kind.MODE)
+            val value = if (accept.isChecked) mode?.accepting else ASK
+            if (mode != null && value != null) chat.choose(mode.id, value)
+        }
         acceptAll.setOnClickListener { chat.choose(ALL, if (acceptAll.isChecked) "on" else "off") }
         chat.clearError()
         chat.loadSettings()
         update()
     }
 
-    private fun find(id: String): Setting? = chat.settings?.find { it.id == id }
+    private fun find(kind: Setting.Kind): Setting? = chat.settings?.find { it.kind == kind }
+
+    /** Its value for edits without asking, if it has one. */
+    private val Setting.accepting: String? get() = choices.find { it.value in ACCEPT }?.value
 
     /** For when something about the conversation has changed. */
     fun update() {
         if (!dialog.isShowing) return
         val enabled = !chat.choosing && !chat.terminal
-        for ((id, name) in LISTS) {
-            val setting = find(name)?.takeIf { it.choices.isNotEmpty() }
+        for ((id, kind) in LISTS) {
+            val setting = find(kind)?.takeIf { it.choices.isNotEmpty() }
             val list = view.findViewById<Spinner>(id)
             (list.parent as ViewGroup).visibility = if (setting != null) View.VISIBLE else View.GONE
             if (setting == null) continue
@@ -56,11 +63,11 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
             if (position >= 0 && list.selectedItemPosition != position) list.setSelection(position)
             list.isEnabled = enabled
         }
-        val mode = find(MODE)?.takeIf { setting -> setting.choices.any { it.value == ACCEPT } }
-        val all = find(ALL)
+        val mode = find(Setting.Kind.MODE)?.takeIf { it.accepting != null }
+        val all = chat.settings?.find { it.id == ALL }
         val allOn = all?.value == "on"
         accept.visibility = if (mode != null) View.VISIBLE else View.GONE
-        accept.isChecked = mode?.value == ACCEPT || allOn
+        accept.isChecked = (mode != null && mode.value == mode.accepting) || allOn
         accept.isEnabled = enabled && !allOn // edits are among them
         acceptAll.visibility = if (all != null) View.VISIBLE else View.GONE
         acceptAll.isChecked = allOn
@@ -80,11 +87,9 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
     fun dismiss() = dialog.dismiss()
 
     private companion object {
-        // As agy calls them.
-        val LISTS = listOf(R.id.model_list to "model", R.id.thinking_list to "thought_level")
-        const val MODE = "mode"
+        val LISTS = listOf(R.id.model_list to Setting.Kind.MODEL, R.id.thinking_list to Setting.Kind.THINKING)
         const val ALL = "_yond/accept_all" // yondd's own
-        const val ACCEPT = "accept-edits"
+        val ACCEPT = setOf("accept-edits", "acceptEdits") // agy's and Claude's
         const val ASK = "default"
     }
 }

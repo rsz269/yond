@@ -28,7 +28,9 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
         assumeTrue("run `uv sync` in backend/ first", File(backend, ".venv/bin/yondd").exists())
         val agent = "env FAKE_AGENT_STATE=$state /usr/bin/python3 $backend/tests/fake_agent.py"
         File(home, "config/yondd").mkdirs()
-        File(home, "config/yondd/config.toml").writeText("root = \"$home/prj\"\nread_only = [\"$backend\"]\n")
+        File(home, "config/yondd/config.toml").writeText("root = \"$home/prj\"\nread_only = [\"$backend\"]\nclaude = \"$home/claude\"\n")
+        program("claude/node_modules/.bin/claude-agent-acp", "exec env FAKE_AGENT_STATE=$state /usr/bin/python3 $backend/tests/fake_agent.py claude")
+        program(".local/bin/claude", "exit 1")
         val how = if (sandbox) emptyArray() else arrayOf("--no-sandbox")
         val started = run("run", "--host", "127.0.0.1", "--port", "$port", *how, "--agent", agent)
         process = started
@@ -41,6 +43,12 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
             check(System.nanoTime() < deadline && started.isAlive) { log }
             Thread.sleep(20)
         }
+    }
+
+    private fun program(name: String, script: String) = File(home, name).run {
+        parentFile!!.mkdirs()
+        writeText("#!/bin/sh\n$script\n")
+        setExecutable(true)
     }
 
     fun stop() {

@@ -22,7 +22,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** One conversation in the terminal. Without a [sessionId], it begins with the first message, in the folder [cwd]. */
 @OptIn(ExperimentalUuidApi::class)
-class Chat(private val client: Client, private var sessionId: String?, private val cwd: String, private val terminal: Terminal) {
+class Chat(private val client: Client, private var sessionId: String?, private val cwd: String, private val terminal: Terminal, private val agent: String? = null) {
     private sealed interface Event {
         class Pressed(val keys: List<Key>) : Event
         data object Resized : Event
@@ -185,7 +185,7 @@ class Chat(private val client: Client, private var sessionId: String?, private v
         launch {
             try {
                 val id = creating.withLock {
-                    sessionId ?: client.newSession(cwd).id.also {
+                    sessionId ?: client.newSession(cwd, agent).id.also {
                         sessionId = it
                         chat.follow(it)
                     }

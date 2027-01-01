@@ -9,6 +9,8 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.ConcatAdapter
@@ -17,9 +19,12 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import app.yond.R
 import app.yond.app
+import app.yond.core.Client
 import app.yond.core.ConnectionException
+import app.yond.core.Folder
 import app.yond.core.RpcException
 import app.yond.core.Session
+import app.yond.core.clean
 import java.time.Instant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
@@ -131,19 +136,29 @@ class SessionsActivity : Activity() {
 
     private fun openPairing() = startActivity(Intent(this, PairActivity::class.java))
 
-    /** For a new conversation: one that was used before, or another. */
+    private var choosing: Job? = null
+
+    /** For a new conversation. */
     private fun chooseFolder() {
-        val folders = backend.sessions.value.orEmpty().distinctBy { it.cwd }.take(MAX_FOLDERS)
-        if (folders.isEmpty()) return enterFolder("")
+        if (choosing?.isActive == true) return
+        choosing = app.scope.launch {
+            val folders = backend.folders()
+            if (!isFinishing && !isDestroyed) choose(folders)
+        }
+    }
+
+    private fun choose(folders: List<Folder>) {
+        if (folders.isEmpty()) return enterFolder("", AgentChoice())
+        val agent = AgentChoice()
         AlertDialog.Builder(this)
-            .setTitle(R.string.folder_title)
-            .setItems(folders.map { it.place }.toTypedArray()) { _, which -> begin(folders[which].cwd) }
-            .setNeutralButton(R.string.folder_other) { _, _ -> enterFolder(folders[0].run { folder ?: cwd }) }
+            .setCustomTitle(agent.view)
+            .setItems(folders.map { it.place }.toTypedArray()) { _, which -> begin(folders[which].cwd, agent.chosen) }
+            .setNeutralButton(R.string.folder_other) { _, _ -> enterFolder(folders[0].name, AgentChoice(agent.chosen)) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun enterFolder(suggestion: String) {
+    private fun enterFolder(suggestion: String, agent: AgentChoice) {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(suggestion)
@@ -151,14 +166,36 @@ class SessionsActivity : Activity() {
             setHint(R.string.folder_hint)
         }
         AlertDialog.Builder(this)
-            .setTitle(R.string.folder_title)
+            .setCustomTitle(agent.view)
             .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ -> input.text.trim().toString().let { if (it.isNotEmpty()) begin(it) } }
+            .setPositiveButton(android.R.string.ok) { _, _ -> input.text.trim().toString().let { if (it.isNotEmpty()) begin(it, agent.chosen) } }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun begin(folder: String) = startActivity(ConversationActivity.intent(this, folder))
+    private fun begin(folder: String, agent: String?) = startActivity(ConversationActivity.intent(this, folder, agent))
+
+    /** The title of the dialogs for a new conversation, with the agents to choose from if there are several. */
+    private inner class AgentChoice(first: String? = null) {
+        private val agents = (backend.state.value as? Client.State.Connected)?.banner?.agents.orEmpty()
+        val view: View = layoutInflater.inflate(R.layout.title_new, null)
+        private val group: RadioGroup = view.findViewById(R.id.agents)
+        val chosen: String? get() = agents.getOrNull(group.checkedRadioButtonId)?.id
+
+        init {
+            if (agents.size > 1) {
+                group.visibility = View.VISIBLE
+                agents.forEachIndexed { i, agent ->
+                    val button = layoutInflater.inflate(R.layout.button_agent, group, false) as RadioButton
+                    button.id = i
+                    button.text = clean(agent.name)
+                    group.addView(button)
+                }
+                val last = backend.sessions.value.orEmpty().firstOrNull()?.agent // the one in use, most likely
+                group.check(agents.indexOfFirst { if (first != null) it.id == first else it.name == last }.coerceAtLeast(0))
+            }
+        }
+    }
 
     private fun confirmDelete(session: Session) {
         AlertDialog.Builder(this)
@@ -195,7 +232,6 @@ class SessionsActivity : Activity() {
         const val MENU_NEW = 1
         const val MENU_PAIR = 2
         const val MENU_UNPAIR = 3
-        const val MAX_FOLDERS = 30
         const val SHOW_OLDER = "older"
     }
 }

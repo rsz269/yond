@@ -156,7 +156,7 @@ async def test_no_restart_while_another_session_works(daemon):
 
 def test_an_older_store(tmp_path):
     store = Store(tmp_path / "db")
-    store.add_session("a", "/p", imported=True)
+    store.add_session("a", "/p", "agy", imported=True)
     store.db.execute("ALTER TABLE sessions DROP COLUMN mark")
     store.db.close()
     for _ in range(2):

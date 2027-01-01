@@ -6,7 +6,8 @@ import sys
 import threading
 import time
 
-PATH = os.environ["FAKE_AGENT_STATE"]
+CLAUDE = "claude" in sys.argv  # behave like claude-agent-acp
+PATH = os.environ["FAKE_AGENT_STATE"] + (".claude" if CLAUDE else "")
 state = json.load(open(PATH)) if os.path.exists(PATH) else {"sessions": {}, "starts": 0}
 state["starts"] += 1
 loaded, answers, lock = set(), {}, threading.Lock()
@@ -84,6 +85,8 @@ def turn(id, session, said):
         os._exit(1)
     elif text == "fail":
         return send(id=id, error={"code": -32000, "message": "quota exceeded"})
+    elif text == "sign in":
+        return send(id=id, error={"code": -32000, "message": "Authentication required"})
     elif text == "wait":
         cancelled.clear()
         say(session, "waiting")
@@ -142,7 +145,7 @@ for line in sys.stdin:
         holder.update(message)
         event.set()
     elif method == "initialize":
-        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "_meta": {"antigravity": {}}}, "agentInfo": {"name": "fake", "version": "1"}})
+        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "_meta": {"antigravity": {}}}, "agentInfo": {"name": "fake claude" if CLAUDE else "fake", "version": "1"}})
     elif os.path.exists(PATH + ".hang"):
         os.remove(PATH + ".hang")
         time.sleep(60)
@@ -150,12 +153,27 @@ for line in sys.stdin:
         found = [{"sessionId": k, "cwd": v["cwd"], "title": v["title"], "updatedAt": "2026-01-01T00:00:00Z"} for k, v in state["sessions"].items()]
         send(id=id, result={"sessions": [s for s in found if params.get("cwd") in (None, s["cwd"])]})
     elif method == "session/new":
-        session = f"s{len(state['sessions']) + 1}"
+        session = ("c" if CLAUDE else "s") + f"{len(state['sessions']) + 1}"
         state["sessions"][session] = {"cwd": params["cwd"], "title": None, "history": []}
         save()
         loaded.add(session)
         send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}, "configOptions": options(session)})
         update(session, sessionUpdate="available_commands_update", availableCommands=[])
+    elif method == "quota/status":
+        meters = [{"meterId": "five_hour", "usedPercent": 12.4, "resetsAt": "2999-01-01T00:00:00Z"}, {"meterId": "seven_day", "usedPercent": 88, "resetsAt": "2999-01-02T00:00:00Z"}]
+        send(id=id, result={"pools": [{"poolId": "plan", "meters": meters}, {"poolId": "seven_day_opus", "meters": [{"meterId": "seven_day", "usedPercent": 1}]}]})
+    elif method == "_session/read" and session in state["sessions"]:
+        if session in loaded:
+            send(id=id, error={"code": -32600, "message": "session_already_open"})
+            continue
+        state["reads"] = state.get("reads", 0) + 1
+        save()
+        for kind, text in state["sessions"][session]["history"]:
+            update(session, sessionUpdate=kind, content={"type": "text", "text": text})
+        send(id=id, result={})
+    elif method == "session/close":
+        loaded.discard(session)
+        send(id=id, result={})
     elif session not in state["sessions"] or (method == "session/prompt" and session not in loaded):
         if id is not None:
             send(id=id, error={"code": -32002, "message": f"Session not found: {session}"})

@@ -13,14 +13,32 @@ MAX_PAIRS = 1_000_000  # of equal lines; with more, looking for what stayed betw
 def compact(update: dict) -> dict:
     """
     An update in which each diff of an existing file is replaced by one for each place where it has changed, with
-    `_meta: {oldLine, newLine}`, the numbers of their first lines. Everything else stays as it is.
+    `_meta: {oldLine, newLine}`, the numbers of their first lines. What is said twice goes. Everything else stays as it is.
     """
+    if "rawOutput" in update and not isinstance(update["rawOutput"], dict):  # says the same as `content`
+        update = {name: value for name, value in update.items() if name != "rawOutput"}
+    if "claudeCode" in (update.get("_meta") or {}):
+        update = _without_repetition(update)
+    if update.get("sessionUpdate") == "usage_update":
+        return {name: update[name] for name in ("sessionUpdate", "used", "size") if name in update}
     content = update.get("content")
     if isinstance(content, list) and any(_can_shrink(item) for item in content):
         return update | {"content": [part for item in content for part in (_parts(item) if _can_shrink(item) else [item])]}
     call = update.get("toolCall")
     if isinstance(call, dict):
         return update | {"toolCall": compact(call)}
+    return update
+
+
+def _without_repetition(update: dict) -> dict:
+    """Claude's tool calls also have its own account of them, and what it writes both as input and as a diff."""
+    update = update | {"_meta": {name: value for name, value in update["_meta"].items() if name != "claudeCode"}}
+    given = update.get("rawInput")
+    if isinstance(given, dict):
+        update["rawInput"] = {name: value for name, value in given.items() if name not in ("content", "old_string", "new_string", "edits")}
+        if isinstance(update.get("content"), list):  # until there is output, that is what the command is for
+            about = {"type": "content", "content": {"type": "text", "text": given.get("description")}}
+            update["content"] = [item for item in update["content"] if item != about]
     return update
 
 

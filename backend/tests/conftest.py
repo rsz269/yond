@@ -9,6 +9,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from yondd import server
+from yondd.agents import Profile
 from yondd.hub import Hub
 from yondd.store import Store
 
@@ -76,9 +77,10 @@ class Daemon:
         self.project.mkdir(exist_ok=True)
 
     @asynccontextmanager
-    async def running(self, command=FAKE_AGENT, **options):
+    async def running(self, command=FAKE_AGENT, others=(), terminals=lambda: set(), marks=lambda id: None, **options):
+        first = Profile("agy", None, command, terminals=terminals, marks=marks, new={"mode": "accept-edits"})
         self.store = Store(self.path / "yondd.db")
-        self.hub = Hub(self.store, command, **{"first_backoff": 0.01, "ready_timeout": 5} | options)
+        self.hub = Hub(self.store, [first, *others], **{"first_backoff": 0.01, "ready_timeout": 5} | options)
         listening = await server.start_server(self.hub, "127.0.0.1", 0, None)
         self.url = f"ws://127.0.0.1:{listening.sockets[0].getsockname()[1]}"
         running = asyncio.create_task(self.hub.run())

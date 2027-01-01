@@ -102,6 +102,18 @@ class ConversationTest {
         assertEquals("ls" to ToolCall.Status.FAILED, tool.title to tool.status)
     }
 
+    @Test fun claudesCommands() {
+        fun result(text: String): ToolCall {
+            add("""{"sessionUpdate":"tool_call_update","toolCallId":"c","rawInput":{"command":"ls"},"content":[{"type":"content","content":{"type":"text","text":"$text"}}]}""")
+            return item(0)
+        }
+        assertEquals("one\ntwo" to null, result("```console\\none\\ntwo\\n```").run { output to exitCode })
+        assertEquals("one\n```x```" to null, result("````\\none\\n```x```\\n````").run { output to exitCode })
+        assertEquals("see ```x```" to null, result("see ```x```").run { output to exitCode })
+        assertEquals("1\n2" to 1, result("```\\nExit code 1\\n1\\n2\\n```").run { output to exitCode })
+        assertEquals("" to 2, result("```\\nExit code 2\\n```").run { output to exitCode })
+    }
+
     @Test fun edits() {
         add("""{"sessionUpdate":"tool_call","toolCallId":"c","kind":"edit","status":"completed","content":[
             {"type":"diff","path":"/p/a","oldText":"1\n2\n3\n4\n","newText":"1\nx\ny\n4\n"},{"type":"diff","path":"/p/b","newText":"n\n"}]}""")

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from yondd import claude
 from yondd.sandbox import EXAMPLE, ConfigError, Sandbox, landlock_version, scope_sockets
 
 pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubblewrap")
@@ -70,6 +71,51 @@ def test_what_it_can_change(home):
     assert "No such file" in home.run("cat /tmp/x")
     for protected in ("/usr/bin/x", "/etc/hosts", "~/.gemini/config/evil"):
         assert home.run(f"echo >> {protected}").endswith(("Read-only file system\n", "Permission denied\n")), protected
+
+
+def test_claudes_part(home, monkeypatch):
+    """It gets the conversations from where it may work, and cannot change what the claude in terminals obeys."""
+    for name, text in {
+        ".local/bin/claude": "#!/bin/sh\n",
+        ".claude/.credentials.json": "login",
+        ".claude/history.jsonl": "private",
+        ".claude/settings.json": "{}",
+        ".claude/projects/-prj-a/1.jsonl": json.dumps({"type": "mode"}) + "\n" + json.dumps({"cwd": str(home.project / "a")}, separators=(",", ":")),
+        ".claude/projects/-prj-secret/2.jsonl": json.dumps({"cwd": f"{home.path}/prj-secret"}, separators=(",", ":")),
+        ".claude/projects/-unknown/3.jsonl": "{}",
+        f".claude/projects/{str(home.project).replace('/', '-').replace('_', '-')}-empty/memory/x": "",  # nothing said there yet
+        "opt/node_modules/.bin/claude-agent-acp": "#!/bin/sh\n",
+    }.items():
+        (home.path / name).parent.mkdir(parents=True, exist_ok=True)
+        (home.path / name).write_text(text)
+    (home.path / ".local/bin/claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{home.path}/.local/bin:/usr/bin:/bin")
+    sandbox = home.load('root = "~/prj"\nclaude = "~/opt"')
+
+    def run(script, *given):
+        done = subprocess.run(sandbox.command(["bash", "-c", script], *given), capture_output=True, text=True, timeout=10)
+        return done.stdout + done.stderr
+
+    mine = claude.home()
+    assert run("ls -A ~/.claude", mine).split() == ["projects", "settings.json"]
+    found = run("cd ~/.claude/projects; find . -type f -o -name memory", mine).split()
+    assert sorted(name.rsplit("/", 1)[1] for name in found) == ["1.jsonl", "memory", "x"]
+    assert "No such file" in run("ls ~/.gemini", mine) and "No such file" in run("ls ~/.claude ~/opt")
+    run("echo x > ~/.claude/.credentials.json; echo x > ~/.claude/CLAUDE.md; echo new > ~/.claude/projects/new; echo x > /tmp/x", mine)
+    assert (home.path / ".claude/.credentials.json").read_text() == "login" and not (home.path / ".claude/CLAUDE.md").exists()
+    assert (home.path / ".claude/projects/new").exists() and run("cat ~/.claude/.credentials.json", mine) == "x\n"
+    assert "Read-only" in run("echo x > ~/.claude/settings.json", mine) and "No such file" in run("cat /tmp/x")
+    assert run("echo $CLAUDE_CODE_EXECUTABLE; $CLAUDE_CODE_EXECUTABLE", mine) == f"{home.path}/.local/bin/claude\n"
+    with pytest.raises(ConfigError, match="no claude-agent-acp"):
+        home.load('root = "~/prj"\nclaude = "~/prj"')
+
+
+def test_folders(home):
+    for name in ("B", ".git", "c"):
+        (home.project / name).mkdir()
+    (home.project / "out").symlink_to(home.path)
+    (home.project / "file").write_text("")
+    assert home.load().folders() == [str(home.project), *(f"{home.project}/{name}" for name in ("a", "B", "c"))]
 
 
 def test_read_only_tools(home):
@@ -200,7 +246,7 @@ def test_the_command(home):
             line = first.stderr.readline()
             assert line, seen
             seen += line
-        assert f"the agent may use {home.project}" in seen
+        assert f"the agents may use {home.project}" in seen
         second = subprocess.run(yondd, env=environment, capture_output=True, text=True, timeout=10)
         assert second.returncode == 1 and "running already" in second.stderr
     finally:

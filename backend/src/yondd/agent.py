@@ -1,4 +1,4 @@
-"""Runs the agent (`agy acp`), restarts it when it dies or hangs, and speaks ACP with it."""
+"""Runs an agent, such as `agy acp`, restarts it when it dies or hangs, and speaks ACP with it."""
 
 import asyncio
 import json
@@ -30,25 +30,29 @@ class AgentUnavailable(RpcError):
 class Agent:
     """
     `on_update` gets every session/update, in order. `on_request` answers the agent's own requests.
-    `on_state` is told whenever `ready` changes.
+    `on_state` is told whenever `ready` changes, and `on_notice` of whatever else the agent says by itself.
+
+    With `idle_after`, it runs only while it is used: from the first request on, until nothing has happened for so long.
     """
 
     def __init__(
         self,
-        command: list[str],
+        command: list[str] | Callable[[], list[str]],
         *,
         on_update: Callable[[str, dict], None],
         on_request: Callable[[str, dict], Awaitable[dict]],
         on_state: Callable[[], None] = lambda: None,
+        on_notice: Callable[[str, dict], None] = lambda method, params: None,
         first_backoff: float = 1,
         max_backoff: float = 60,
         ping_interval: float = 60,
         ping_timeout: float = 30,
         ready_timeout: float = 30,
         before_exec: Callable[[], None] | None = None,
+        idle_after: float | None = None,
     ):
         self.command, self.before_exec = command, before_exec
-        self.on_update, self.on_request, self.on_state = on_update, on_request, on_state
+        self.on_update, self.on_request, self.on_state, self.on_notice = on_update, on_request, on_state, on_notice
         self.first_backoff, self.max_backoff = first_backoff, max_backoff
         self.ping_interval, self.ping_timeout, self.ready_timeout = ping_interval, ping_timeout, ready_timeout
         self.info: dict = {}  # the agent's answer to `initialize`
@@ -59,6 +63,12 @@ class Agent:
         self._next_id = 0
         self._tasks: set[asyncio.Task] = set()
         self._restarting = False
+        self.idle_after = idle_after
+        self._wanted = asyncio.Event()
+        self._users = 0  # requests that are not our own
+        self._last_used = 0.0
+        if idle_after is None:
+            self._wanted.set()
 
     @property
     def ready(self) -> bool:
@@ -68,6 +78,7 @@ class Agent:
         """Keeps the agent alive until cancelled."""
         backoff = self.first_backoff
         while True:
+            await self._wanted.wait()
             started = time.monotonic()
             try:
                 await self._run_once()
@@ -76,10 +87,14 @@ class Agent:
             if self._restarting:
                 self._restarting = False
                 continue
+            if not self._wanted.is_set():
+                continue
             if time.monotonic() - started > self.max_backoff:
                 backoff = self.first_backoff
             log.warning("restarting the agent in %gs", backoff)
             await asyncio.sleep(backoff)
+            if self.idle_after is not None and not self._users:
+                self._wanted.clear()
             backoff = min(backoff * 2, self.max_backoff)
 
     async def restart(self) -> None:
@@ -98,19 +113,26 @@ class Agent:
 
     async def request(self, method: str, params: dict, timeout: float | None = None) -> dict:
         """Waits for the agent to be up, then asks it. No timeout by default: a turn may take hours."""
+        self._users += 1
+        self._wanted.set()
         try:
-            await asyncio.wait_for(self._ready.wait(), self.ready_timeout)
-        except TimeoutError:
-            raise AgentUnavailable("The agent is not running.") from None
-        return await self._request(method, params, timeout)
+            try:
+                await asyncio.wait_for(self._ready.wait(), self.ready_timeout)
+            except TimeoutError:
+                raise AgentUnavailable("The agent is not running.") from None
+            return await self._request(method, params, timeout)
+        finally:
+            self._users -= 1
+            self._last_used = time.monotonic()
 
     async def notify(self, method: str, params: dict) -> None:
         if self.ready:
             await self._send(rpc.notification(method, params))
 
     async def _run_once(self) -> None:
+        command = self.command() if callable(self.command) else self.command
         self._process = process = await asyncio.create_subprocess_exec(
-            *self.command,
+            *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -147,8 +169,14 @@ class Agent:
         self._ready.set()
         self.on_state()
         missed = 0
+        self._last_used = time.monotonic()
         while missed < 2:
             await asyncio.sleep(self.ping_interval)
+            if self.idle_after is not None and not self._users and time.monotonic() - self._last_used > self.idle_after:
+                log.info("stopping the agent, since nobody uses it")
+                self._wanted.clear()
+                self._ready.clear()
+                return
             try:
                 # The cheapest question there is: which sessions exist in a folder that does not.
                 await self._request("session/list", {"cwd": "/nonexistent"}, self.ping_timeout)
@@ -214,10 +242,13 @@ class Agent:
                 task.add_done_callback(self._tasks.discard)
             elif message["method"] == "session/update":
                 params = message["params"]
+                self._last_used = time.monotonic()
                 try:
                     self.on_update(params["sessionId"], params["update"])
                 except Exception:
                     log.exception("could not handle an update")
+            else:
+                self.on_notice(message["method"], message.get("params") or {})
 
     async def _answer(self, message: dict) -> None:
         try:

@@ -17,7 +17,10 @@ data class Banner(
     val version: String,
     val agentReady: Boolean,
     val agent: String?, // name and version; null until the agent has run once
-)
+    val agents: List<Agent> = emptyList(), // to have conversations with
+) {
+    data class Agent(val id: String, val name: String)
+}
 
 /** A daemon this device is paired with. The [token] is a secret. */
 data class PairedServer(val id: String, val name: String, val host: String, val port: Int, val fingerprint: String, val token: String) {
@@ -59,6 +62,7 @@ suspend fun RpcSocket.banner(): Banner = read(call("initialize")) { answer ->
         version = answer.getValue("agentInfo").jsonObject.string("version"),
         agentReady = agent.getValue("ready").jsonPrimitive.boolean,
         agent = if ("name" in agent) "${agent.string("name")} ${agent.string("version")}" else null,
+        agents = meta.list("agents").orEmpty().mapNotNull { Banner.Agent(it.text("id") ?: return@mapNotNull null, it.text("name") ?: return@mapNotNull null) },
     )
 }
 
