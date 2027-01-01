@@ -104,6 +104,14 @@ def turn(id, session, said):
         send(id="perm", method="session/request_permission", params={"sessionId": session, "toolCall": {"toolCallId": "t1", "title": "rm"}, "options": options})
         answers["perm"][0].wait(20)
         say(session, json.dumps(answers["perm"][1]["result"]["outcome"]))
+    elif text == "ask later":  # from something that goes on in the background
+        say(session, "started")
+        send(id=id, result={"stopReason": reason})
+        answers["perm"] = threading.Event(), {}
+        options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]
+        send(id="perm", method="session/request_permission", params={"sessionId": session, "toolCall": {"toolCallId": "t1", "title": "rm"}, "options": options})
+        answers["perm"][0].wait(20)
+        return say(session, json.dumps(answers["perm"][1]["result"]["outcome"]))
     elif text == "work":  # what agy sends for a to-do list, a command and an edit
         steps = [{"status": "in_progress", "title": "Look"}, {"status": "pending", "title": "Change"}]
         update(session, sessionUpdate="tool_call", toolCallId="s1", name="update_steps", status="completed", rawInput={"steps": steps})

@@ -164,8 +164,8 @@ def _hours(hours: float) -> str:
 
 class Machines:
     """
-    `ask` puts a question to the user in a conversation: with its id, a title and the request's id, and whether that has
-    been asked before already. It returns whether they agree. `wake` prompts an idle conversation once its machine is
+    `ask` puts a question to the user in a conversation: with its id, a title and the request's id. If that has
+    been asked already, it goes on waiting for the answer. It returns whether they agree. `wake` prompts an idle conversation once its machine is
     approved, ready or failed to start, returning whether a turn was started. `goes_on` is whether another yondd has
     handed over to us.
     """
@@ -175,14 +175,13 @@ class Machines:
         config: Config,
         store: Store,
         data: Path,
-        ask: Callable[[str, str, str, bool], Awaitable[bool]],
+        ask: Callable[[str, str, str], Awaitable[bool]],
         wake: Callable[[str, str], bool] = lambda session, text: False,
         *,
         goes_on: bool = False,
     ):
         self.config, self.store, self.data, self._ask, self._wake_session = config, store, data, ask, wake
         self._state: dict = json.loads(store.get_meta("machine") or "{}")
-        self._asked_before = goes_on
         if self._state.get("status") == "asking" and not goes_on:
             self._end("yondd was restarted before the user had answered. Ask again if you still need it.")
         self._changed = asyncio.Event()
@@ -243,10 +242,9 @@ class Machines:
         try:
             match self.status:
                 case "asking":
-                    before, self._asked_before = self._asked_before, False
                     state = self._state
                     title = f"Start a cloud machine for up to {_hours(state['hours'])}: {state['kind']} ({state['machine']}). {state['reason']}"
-                    if await self._ask(state["session"], title, state["request"], before):
+                    if await self._ask(state["session"], title, state["request"]):
                         self._tell(status="creating", until=time.time() + state["hours"] * 3600)
                         self._notify_if_idle(APPROVED_NOTE)
                     else:

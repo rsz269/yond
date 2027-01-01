@@ -163,3 +163,22 @@ def test_an_older_store(tmp_path):
         store = Store(tmp_path / "db")
         assert store.session("a")["mark"] is None
         store.db.close()
+
+
+async def test_a_question_outlives_new_history(daemon):
+    """One from the background, after the turn has ended. The agent's own history does not have it."""
+    terminal = Terminal(daemon)
+    async with daemon.running(**terminal.options), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.prompt(id, "ask later")
+        await phone.until(lambda p: daemon.hub.summary(id)["_meta"]["pendingPermissions"] == 1)
+        terminal.say(id, "one")
+        await phone.call("_yond/session/subscribe", sessionId=id)
+        await phone.until(lambda p: "answer to one" in said(p, id))
+        kinds = [each["update"]["sessionUpdate"] for each in phone.updates(id)]
+        assert "_yond/history_replaced" in kinds
+        request = await phone.update(id, "_yond/permission_requested")
+        assert kinds.count("_yond/permission_requested") == 1
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=request["requestId"], optionId="yes")
+        await phone.update(id, "_yond/permission_resolved")
+        await phone.until(lambda p: '"optionId": "yes"' in said(p, id)[-1])

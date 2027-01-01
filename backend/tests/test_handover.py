@@ -6,9 +6,10 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 import pytest
@@ -138,6 +139,24 @@ async def test_agents_go_on(yondd):
         assert ended(phone, asks) == ["end_turn", "end_turn"] and yondd.starts() == 1
     await yondd.reload(3)  # also with nothing to do
     assert yondd.process.poll() is None
+
+
+async def test_a_lost_question_comes_back(yondd):
+    """One that waits, but that the history no longer has."""
+    await yondd.says("listening on")
+    async with yondd.phone() as phone:
+        session = (await phone.call("session/new", cwd=str(yondd.path / "prj")))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=session)
+        phone.prompt(session, "ask", messageId="ask")
+        lost = await phone.update(session, "_yond/permission_requested")
+    with closing(sqlite3.connect(yondd.path / "data/yondd.db", autocommit=True)) as db:
+        assert db.execute("DELETE FROM events WHERE data LIKE '%permission_requested%'").rowcount == 1
+    await yondd.reload()
+    async with yondd.phone() as phone:
+        await phone.call("_yond/session/subscribe", sessionId=session)
+        assert await phone.update(session, "_yond/permission_requested") == lost
+        await phone.call("_yond/permission/answer", sessionId=session, requestId=lost["requestId"], optionId="yes")
+        await phone.until(lambda p: ended(p, session) == ["end_turn"])
 
 
 async def test_what_comes_meanwhile(yondd):

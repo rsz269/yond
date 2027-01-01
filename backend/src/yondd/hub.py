@@ -769,6 +769,7 @@ class Hub:
             known = [json.loads(event["data"]) for event in self.store.events(id, 0, -1)]
             updates = without_repeats(got.updates) if profile.reads else got.updates
             self.store.replace_events(id, pictures.carry_over(known, updates))
+            self._keep_questions(id)
             for blob, data in got.blobs:
                 self.store.add_blob(id, blob, data)
         except TimeoutError:
@@ -836,12 +837,12 @@ class Hub:
         headers = [{"name": "Authorization", "value": f"Bearer {token}"}]
         return [{"type": "http", "name": machines.SERVER, "url": self.mcp_url, "headers": headers}], token
 
-    async def _ask_about_machine(self, id: str, title: str, request_id: str, known: bool) -> bool:
+    async def _ask_about_machine(self, id: str, title: str, request_id: str) -> bool:
         if not self.store.session(id):
             return False
         options = [{"optionId": "yes", "name": "Start it", "kind": "allow_once"}, {"optionId": "no", "name": "No", "kind": "reject_once"}]
         call = {"toolCallId": request_id, "title": title, "kind": "other"}
-        outcome = await self._ask(id, {"toolCall": call, "options": options, "_ours": True}, request_id, known)
+        outcome = await self._ask(id, {"toolCall": call, "options": options, "_ours": True}, request_id)
         return outcome.get("optionId") == "yes"
 
     def _wake_for_machine(self, id: str, text: str) -> bool:
@@ -900,26 +901,23 @@ class Hub:
     async def _on_request(self, method: str, params: dict) -> dict:
         if method != "session/request_permission":
             raise RpcError(rpc.METHOD_NOT_FOUND, f"Not supported: {method}")
-        known = params.pop("_yond", None)  # asked before already, from the hub before us
-        id, request_id = params["sessionId"], known or str(uuid.uuid4())
+        before = params.pop("_yond", None)  # the request's id, if the hub before us has asked already
+        id, request_id = params["sessionId"], before or str(uuid.uuid4())
         session, options = self.store.session(id), params.get("options", [])
         if not session:
             return {"outcome": {"outcome": "cancelled"}}
         asks_twice = self.machines and machines.is_ours(params.get("toolCall") or {})  # we ask about what matters ourselves
         if (asks_twice or self._accepts_all(session)) and (outcome := _acceptance(options)):
             return {"outcome": outcome}  # the call itself is among the events
-        return {"outcome": await self._ask(id, params, request_id, known is not None)}
+        return {"outcome": await self._ask(id, params, request_id)}
 
-    async def _ask(self, id: str, params: dict, request_id: str, known: bool) -> dict:
+    async def _ask(self, id: str, params: dict, request_id: str) -> dict:
         """Has the user choose one of the options, and returns the outcome."""
         options = params.get("options", [])
         future = asyncio.get_running_loop().create_future()
         self._permissions[request_id] = (id, options, future)
         self._questions[future] = params
-        if not known:
-            self._append(
-                id, {"sessionUpdate": "_yond/permission_requested", "requestId": request_id, "toolCall": params.get("toolCall"), "options": options}
-            )
+        self._keep_questions(id)
         self._changed(id)
         outcome = {"outcome": "cancelled"}
         try:
@@ -930,6 +928,13 @@ class Hub:
                 self._append(id, {"sessionUpdate": "_yond/permission_resolved", "requestId": request_id, "outcome": outcome})
                 self._changed(id)
         return outcome
+
+    def _keep_questions(self, id: str) -> None:
+        """Sees to it that what waits for an answer is among the events, or no client could show it. The agent's history does not have it."""
+        for request_id, (owner, options, future) in self._permissions.items():
+            if owner == id and not future.done() and not self.store.has_question(id, request_id):
+                call = self._questions[future].get("toolCall")
+                self._append(id, {"sessionUpdate": "_yond/permission_requested", "requestId": request_id, "toolCall": call, "options": options})
 
     def _cancel_permissions(self, id: str) -> None:
         for owner, _, future in self._permissions.values():

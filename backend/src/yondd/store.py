@@ -132,6 +132,13 @@ class Store:
         """
         return self.db.execute(query, (id, message_id)).fetchone() is not None
 
+    def has_question(self, id: str, request_id: str) -> bool:
+        query = """
+            SELECT 1 FROM events WHERE session_id = ? AND json_extract(data, '$.sessionUpdate') = '_yond/permission_requested'
+            AND json_extract(data, '$.requestId') = ? LIMIT 1
+        """
+        return self.db.execute(query, (id, request_id)).fetchone() is not None
+
     def last_seq(self, session_id: str) -> int:
         return self.db.execute("SELECT coalesce(max(seq), 0) FROM events WHERE session_id = ?", (session_id,)).fetchone()[0]
 
