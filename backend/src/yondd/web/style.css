@@ -304,3 +304,8 @@ button:disabled { opacity: 0.45; cursor: default; }
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
   background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 8px; font-size: 13px; z-index: 999;
 }
+
+/* Signing in */
+.sign-in { max-width: 440px; margin: 20vh auto 0; padding: 0 24px; }
+.sign-in-error { color: var(--warning); }
+.sign-in code { font-family: var(--font-mono); color: var(--code-text); }

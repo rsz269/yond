@@ -15,13 +15,20 @@ It adds what ACP over stdio lacks for use from a phone:
 
 ## Use
 
-    uv run yondd run        # listens on port 7458 (TLS), and localhost web UI on http://127.0.0.1:7459/
+    uv run yondd run        # listens on port 7458 (TLS), and 7459 for the web client
     uv run yondd pair       # shows a QR code and link for the phone
+    uv run yondd web        # shows a link that opens the web client in a browser on this computer
     uv run yondd devices
     uv run yondd revoke ID
 
 Pass `--web-port PORT` to pick another localhost port for the web client, `--no-web` to disable it, or `--web-dir DIR`
 while developing the frontend.
+
+**The web client** only works on this computer. That includes the agents, which share its network, so a browser has to sign
+in with the link from `yondd web`, once; `yondd devices` lists it and `yondd revoke` signs it out. The page keeps
+its token in `localStorage` and not in a cookie, since browsers also send those to servers on other ports, such as one that an
+agent runs. It is at `127.0.0.1` only, not at `localhost`. `yondd` keeps the port while it is replaced, so no agent can
+take its place.
 
 `yondd.service` runs it as a systemd user service. Data is in `~/.local/share/yond`, or `$YOND_HOME`.
 

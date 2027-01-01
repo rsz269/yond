@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -75,6 +76,39 @@ def kinds(phone, session):
 
 def ended(phone, session):
     return [each["update"]["stopReason"] for each in phone.updates(session) if each["update"]["sessionUpdate"] == "_yond/turn_ended"]
+
+
+async def test_the_web_port_stays_taken(yondd):
+    """Or an agent could take it while we are replaced, and get what the browser sends."""
+    await yondd.says("listening on")
+    port = int(yondd.log.read_text().split("web client on port ")[1].split(";")[0])
+    link = subprocess.run([sys.executable, "-m", "yondd.cli", "web"], env=yondd.env, capture_output=True, text=True).stdout
+    assert f"http://127.0.0.1:{port}/#code=" in link
+
+    taken, done = [], asyncio.Event()
+
+    async def grab():
+        while not done.is_set():
+            with socket.socket() as thief:
+                try:
+                    thief.bind(("127.0.0.1", port))
+                    thief.listen()
+                    taken.append(1)
+                except OSError:
+                    pass
+            await asyncio.sleep(0)
+
+    thief = asyncio.create_task(grab())
+    async with yondd.phone() as phone:
+        await phone.call("session/list")
+    await yondd.reload()
+    done.set()
+    await thief
+    assert not taken and yondd.log.read_text().count(f"web client on port {port};") == 2
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(f"GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    assert b" 401 " in await asyncio.wait_for(reader.readline(), 5)
+    writer.close()
 
 
 async def test_agents_go_on(yondd):

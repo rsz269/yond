@@ -19,7 +19,7 @@ from .hub import Hub, spawn
 from .sandbox import ConfigError, Sandbox
 from .server import start_local_server, start_server
 from .store import Store
-from .web import start_web_server
+from .web import RunningWebServer, start_web_server
 
 DEFAULT_PORT = 7458
 DEFAULT_WEB_PORT = 7459
@@ -103,15 +103,21 @@ async def serve(args) -> None:
     web = None
     if not args.no_web:
         web_port = args.web_port if args.web_port is not None else (0 if args.port == 0 else DEFAULT_WEB_PORT)
-        web = await start_web_server(hub, web_port, static_dir=Path(args.web_dir) if args.web_dir else None)
-        actual_web_port = web.sockets[0].getsockname()[1]
-        log.info("web UI at http://127.0.0.1:%d/", actual_web_port)
+        static_dir = Path(args.web_dir) if args.web_dir else None
+        try:
+            web = await start_web_server(hub, web_port, static_dir=static_dir, listening=(before or {}).get("web"))
+        except OSError as exc:  # no reason to end the agents
+            log.error("no web client: %s", exc)
+    if web:
+        web_port = web.sockets[0].getsockname()[1]
+        log.info("web client on port %d; open it with `yondd web`", web_port)
+    store.set_meta("web_port", str(web_port) if web else "")
     log.info("listening on %s:%d; pair a phone with `yondd pair`", args.host, port)
     running = asyncio.create_task(hub.run())
     loop, tasks = asyncio.get_running_loop(), set()
     loop.add_signal_handler(signal.SIGINT, running.cancel)
     loop.add_signal_handler(signal.SIGTERM, lambda: spawn(tasks, stop_gently(hub, running)))
-    loop.add_signal_handler(signal.SIGHUP, lambda: spawn(tasks, replace(hub, running)) if not tasks else None)
+    loop.add_signal_handler(signal.SIGHUP, lambda: spawn(tasks, replace(hub, running, web)) if not tasks else None)
     try:
         await running
     except asyncio.CancelledError:
@@ -138,7 +144,7 @@ async def stop_gently(hub: Hub, running: asyncio.Task) -> None:
     running.cancel()
 
 
-async def replace(hub: Hub, running: asyncio.Task) -> None:
+async def replace(hub: Hub, running: asyncio.Task, web: RunningWebServer | None) -> None:
     """Lets the installed yondd go on in our place."""
     if (version := await handover.check()) is None:
         return
@@ -152,7 +158,7 @@ async def replace(hub: Hub, running: asyncio.Task) -> None:
     log.info("handing over to the installed yondd")
     while (state := hub.hand_over()) is None:
         await asyncio.sleep(0.02)
-    handover.replace(state)
+    handover.replace(state | ({"web": web.sockets[0].fileno()} if web else {}))
 
 
 def pair(args) -> None:
@@ -166,6 +172,17 @@ def pair(args) -> None:
     link = pairing_link(args.address or lan_address(), port, store.create_pairing_code(), tls.fingerprint(cert))
     segno.make(link, error="l").terminal(compact=True)
     print(f"\n{link}\n\nScan the code with the phone, or paste the link into the app. It works once, within 5 minutes.")
+
+
+def web_link(args) -> None:
+    store = open_store()
+    if not (port := store.get_meta("web_port")):
+        raise SystemExit("yondd runs without the web client, or not at all.")
+    try:
+        socket.create_connection(("127.0.0.1", int(port)), timeout=1).close()
+    except OSError:
+        raise SystemExit("yondd is not running.") from None
+    print(f"http://127.0.0.1:{port}/#code={store.create_pairing_code()}\n\nOpen this in a browser on this computer. It works once, within 5 minutes.")
 
 
 def devices(args) -> None:
@@ -203,7 +220,10 @@ def main() -> None:
     command.add_argument("--address", help="this computer's address as the phone sees it (default: its LAN address)")
     command.set_defaults(run=pair)
 
-    command = commands.add_parser("devices", help="list paired devices")
+    command = commands.add_parser("web", help="create a link that signs a browser on this computer in to the web client")
+    command.set_defaults(run=web_link)
+
+    command = commands.add_parser("devices", help="list paired devices, and browsers")
     command.set_defaults(run=devices)
 
     command = commands.add_parser("revoke", help="unpair a device, disconnecting it")

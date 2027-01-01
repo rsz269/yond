@@ -1,6 +1,6 @@
 // Main UI controller for yond web client (pure JS ES modules, zero dependencies).
 
-import { api } from "./api.js";
+import { api, onSignedOut, signIn } from "./api.js";
 import { Conversation } from "./conversation.js";
 import { clean, renderBlock } from "./markdown.js";
 
@@ -376,6 +376,7 @@ async function ensureSession(chat) {
 
 function pruneArrivedOutgoing(chat) {
   const before = chat.outgoing.length;
+  for (const m of chat.outgoing) if (chat.conv.hasMessage(m.id)) m.abort.abort();
   chat.outgoing = chat.outgoing.filter((m) => !chat.conv.hasMessage(m.id));
   if (chat.outgoing.length !== before) renderOutgoing(chat);
 }
@@ -565,6 +566,30 @@ function appendColoredLines(pre, lines) {
   });
 }
 
+async function showPicture(img, sessionId, pic, height) {
+  const url = await api.picture(sessionId, pic, height);
+  img.src = url;
+  try {
+    await img.decode();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+const waiting = new WeakMap();
+const visible = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    visible.unobserve(entry.target);
+    waiting.get(entry.target)?.();
+  }
+}, { rootMargin: "600px" });
+
+function onceVisible(el, action) {
+  waiting.set(el, action);
+  visible.observe(el);
+}
+
 function buildPicturesRow(sessionId, pictures, mine) {
   const row = document.createElement("div");
   row.className = "pics-row" + (mine ? " mine" : "");
@@ -580,16 +605,14 @@ function buildPicturesRow(sessionId, pictures, mine) {
       btn.append(miss);
     } else {
       const img = document.createElement("img");
-      img.loading = "lazy";
       img.alt = name;
-      img.src = api.pictureUrl(sessionId, pic, 400);
-      img.addEventListener("error", () => {
+      onceVisible(btn, () => showPicture(img, sessionId, pic, 400).catch(() => {
         btn.textContent = "";
         const miss = document.createElement("span");
         miss.className = "thumb-missing";
         miss.textContent = `${name}\nnot available`;
         btn.append(miss);
-      });
+      }));
       btn.append(img);
       btn.addEventListener("click", () => openLightbox(sessionId, pic, name));
     }
@@ -817,7 +840,7 @@ async function sendMessage() {
   autoSizeInput();
   state.following = true;
 
-  const outgoing = { id: genId(), text: text.replace(/^\n+|\n+$/g, ""), attached };
+  const outgoing = { id: genId(), text: text.replace(/^\n+|\n+$/g, ""), attached, abort: new AbortController() };
   chat.outgoing.push(outgoing);
   renderAttached(chat);
   renderOutgoing(chat);
@@ -830,12 +853,13 @@ async function sendMessage() {
 
   try {
     const id = await ensureSession(chat);
-    await api.prompt(id, promptBlocks, outgoing.id);
+    await api.prompt(id, promptBlocks, outgoing.id, outgoing.abort.signal);
     if (state.active === chat) {
       chat.outgoing = chat.outgoing.filter((m) => m !== outgoing);
       renderOutgoing(chat);
     }
   } catch (err) {
+    if (outgoing.abort.signal.aborted) return; // it has arrived
     if (state.active === chat) {
       chat.outgoing = chat.outgoing.filter((m) => m !== outgoing);
       const current = input.value;
@@ -1060,8 +1084,9 @@ function confirmDelete(session) {
 function openLightbox(sessionId, pic, name) {
   const img = $("lightbox-img");
   img.classList.remove("zoomed");
-  img.src = api.pictureUrl(sessionId, pic, null);
+  img.removeAttribute("src");
   img.alt = name;
+  showPicture(img, sessionId, pic, null).catch((err) => toast(err.message || "The picture cannot be shown."));
   $("lightbox-caption").textContent = pic.path ? name : "";
   $("picture-dialog").showModal();
 }
@@ -1187,11 +1212,31 @@ function wireEvents() {
   $("lightbox-img").addEventListener("click", (ev) => ev.target.classList.toggle("zoomed"));
 }
 
+function showSignIn(message) {
+  $("sign-in-error").textContent = message || "";
+  $("app").classList.add("hidden");
+  $("sign-in").classList.remove("hidden");
+}
+
 async function boot() {
+  onSignedOut(() => showSignIn());
+  window.addEventListener("hashchange", () => {
+    if (location.hash.startsWith("#code=")) location.reload(); // such a link, opened in this tab
+  });
+  if (location.hash.startsWith("#code=")) {
+    const code = location.hash.slice(6);
+    history.replaceState(null, "", "/");
+    try {
+      await signIn(code);
+    } catch (err) {
+      return showSignIn(err.message);
+    }
+  }
   wireEvents();
   try {
     state.info = await api.info();
-  } catch {
+  } catch (err) {
+    if (err.status === 401) return;
     state.info = null;
   }
   updateServerStatus();

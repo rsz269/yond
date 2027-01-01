@@ -6,9 +6,12 @@ import io
 import json
 from contextlib import asynccontextmanager
 
+import pytest
 from PIL import Image
 
 from yondd import web
+
+SIGNED_IN: dict[str, str] = {}  # the header that goes with every request, by default
 
 
 async def http_request(
@@ -22,8 +25,7 @@ async def http_request(
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
         hdrs = {"Host": f"127.0.0.1:{port}", "Connection": "close"}
-        if method in ("POST", "PUT", "PATCH", "DELETE"):
-            hdrs["X-Yond"] = "1"
+        hdrs.update(SIGNED_IN)
         raw = b""
         if isinstance(body, dict):
             raw = json.dumps(body).encode()
@@ -51,7 +53,7 @@ async def http_request(
 @asynccontextmanager
 async def open_sse(port: int, path: str, *, headers: dict[str, str] | None = None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    hdrs = {"Host": f"127.0.0.1:{port}", "Accept": "text/event-stream", **(headers or {})}
+    hdrs = {"Host": f"127.0.0.1:{port}", "Accept": "text/event-stream", **SIGNED_IN, **(headers or {})}
     head = f"GET {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n"
     writer.write(head.encode("ascii"))
     await writer.drain()
@@ -97,6 +99,7 @@ async def web_daemon(daemon, **options):
     async with daemon.running(**options):
         srv = await web.start_web_server(daemon.hub, 0)
         port = srv.sockets[0].getsockname()[1]
+        SIGNED_IN["Authorization"] = f"Bearer {daemon.store.pair(daemon.store.create_pairing_code(), 'test')}"
         try:
             yield port
         finally:
@@ -136,9 +139,51 @@ async def test_static_files_and_security(daemon):
         status, _, _ = await http_request(port, "GET", "/api/info", headers={"Origin": "https://evil.example"})
         assert status == 403
 
-        # Mutating call without X-Yond header rejected
-        status, _, _ = await http_request(port, "POST", "/api/sessions", body={"cwd": str(daemon.project)}, headers={"X-Yond": ""})
-        assert status == 403
+        # Other servers on this computer are strangers too, and so is localhost, which may be ::1
+        for headers in ({"Origin": "http://127.0.0.1:3000"}, {"Origin": "null"}, {"Host": f"localhost:{port}"}, {"Host": "127.0.0.1"}):
+            assert (await http_request(port, "GET", "/api/info", headers=headers))[0] == 403
+        assert (await http_request(port, "GET", "/api/info", headers={"Origin": f"http://127.0.0.1:{port}"}))[0] == 200
+
+
+async def test_signing_in(daemon, monkeypatch):
+    monkeypatch.setattr(web, "REVOCATION_CHECK", 0.05)
+    async with web_daemon(daemon) as port:
+        id = "x"
+        calls = [
+            ("GET", "/api/info"), ("GET", "/api/folders"), ("GET", "/api/sessions"), ("POST", "/api/sessions"), ("GET", "/api/sessions/stream"),
+            ("DELETE", f"/api/sessions/{id}"), ("GET", f"/api/sessions/{id}/events"), ("GET", f"/api/sessions/{id}/stream"),
+            ("POST", f"/api/sessions/{id}/prompt"), ("POST", f"/api/sessions/{id}/permissions/1"), ("GET", f"/api/sessions/{id}/picture?path=a"),
+            ("GET", "/api/sign-in/"), ("GET", "//api/info"), ("GET", "/%61pi/info"),
+        ]  # fmt: skip
+        for token in ("", "Bearer", "Bearer ", "Bearer wrong", SIGNED_IN["Authorization"].removeprefix("Bearer ")):
+            for method, path in calls:
+                status, _, body = await http_request(port, method, path, headers={"Authorization": token})
+                assert status in (401, 404) and b"serverId" not in body, (token, method, path)
+                assert status == 401 or not path.startswith("/api/")
+
+        # Refused before the body is read
+        status, _, _ = await http_request(port, "POST", "/api/sessions", headers={"Authorization": "", "Content-Length": "9999999"})
+        assert status == 401
+        status, _, _ = await http_request(port, "POST", "/api/sign-in", headers={"Authorization": "", "Content-Length": "9999999"})
+        assert status == 413
+
+        code = daemon.store.create_pairing_code()
+        assert (await http_request(port, "POST", "/api/sign-in", body={"code": "wrong"}, headers={"Authorization": ""}))[0] == 401
+        assert (await http_request(port, "POST", "/api/sign-in", body={"code": code}, headers={"Origin": "http://127.0.0.1:3000"}))[0] == 403
+        status, _, body = await http_request(port, "POST", "/api/sign-in", body={"code": code}, headers={"Authorization": ""})
+        assert status == 200
+        mine = {"Authorization": f"Bearer {json.loads(body)['token']}"}
+        assert (await http_request(port, "POST", "/api/sign-in", body={"code": code}, headers={"Authorization": ""}))[0] == 401  # works once
+        assert (await http_request(port, "GET", "/api/info", headers=mine))[0] == 200
+
+        device = next(each for each in daemon.store.devices() if each["name"] == "Web browser")
+        async with open_sse(port, "/api/sessions/stream", headers=mine) as next_event:
+            await next_event()
+            assert daemon.store.revoke(device["id"])
+            with pytest.raises(EOFError):
+                while True:
+                    await next_event()
+        assert (await http_request(port, "GET", "/api/info", headers=mine))[0] == 401
 
 
 async def test_sessions_prompt_events_and_delete(daemon):

@@ -43,6 +43,12 @@ async def check() -> int | None:
     return None
 
 
+def _files(state: dict) -> list[int]:
+    """What stays open: the pipes, and the web client's port, which an agent could otherwise take in between."""
+    web = state.get("web")
+    return [*(pipe for agent in state["agents"].values() for pipe in agent["pipes"]), *([] if web is None else [web])]
+
+
 def replace(state: dict | None) -> None:
     """Does not return, unless it fails. Nothing may happen between taking the state and this."""
     os.environ.pop(VARIABLE, None)
@@ -51,9 +57,8 @@ def replace(state: dict | None) -> None:
         with open(memory, "w", closefd=False) as file:
             json.dump({"version": VERSION, **state}, file)
         os.environ[VARIABLE] = str(memory)
-        for agent in state["agents"].values():
-            for pipe in agent["pipes"]:
-                os.set_inheritable(pipe, True)
+        for file in _files(state):
+            os.set_inheritable(file, True)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)  # the new one would die of another before it listens for them
     sys.stderr.flush()
     try:
@@ -69,9 +74,8 @@ def received() -> dict | None:
     with open(int(name)) as file:
         file.seek(0)
         state = json.load(file)
-    for agent in state["agents"].values():
-        for pipe in agent["pipes"]:
-            os.set_inheritable(pipe, False)
+    for file in _files(state):
+        os.set_inheritable(file, False)
     return state
 
 

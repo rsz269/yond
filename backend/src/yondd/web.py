@@ -2,14 +2,17 @@
 Minimalistic localhost-only HTTP REST + SSE server and static web client for yondd.
 
 Uses only Python's standard library (`asyncio`) so yondd gains no extra dependencies.
-Bound strictly to loopback (127.0.0.1) with Host, Origin, and X-Yond header checks to prevent
-cross-site requests or DNS rebinding from other browser tabs.
+Only this computer can connect, but that includes the agents, which share its network. So everything but the page itself
+needs the token of a paired device, which the page gets for a code from `yondd web`. It keeps the token in localStorage
+and sends it as a header. A cookie would not do: browsers send those to all ports of a host, so also to a server that an
+agent runs. For the same reason the page is only at 127.0.0.1, not at localhost, where ::1 could be somebody else.
 """
 
 import asyncio
 import json
 import logging
 import mimetypes
+import socket
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -17,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import rpc
 from .hub import Hub, spawn
 from .rpc import RpcError
-from .server import BATCH, MAX_MESSAGE, describe
+from .server import BATCH, MAX_MESSAGE, REVOCATION_CHECK, describe
 
 log = logging.getLogger("yondd.web")
 
@@ -25,7 +28,7 @@ STATIC_DIR = Path(__file__).parent / "web"
 MAX_HEADER_BYTES = 64 * 1024
 PING_INTERVAL = 20.0
 READ_TIMEOUT = 30.0
-LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+MAX_SIGN_IN = 1024  # bytes
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -42,7 +45,7 @@ MIME_TYPES = {
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'"
+    "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
 
@@ -66,25 +69,6 @@ def _rpc_status(code: int) -> HTTPStatus:
             return HTTPStatus.SERVICE_UNAVAILABLE
         case _:
             return HTTPStatus.INTERNAL_SERVER_ERROR
-
-
-def _host_allowed(host_header: str) -> bool:
-    if not host_header:
-        return False
-    host = host_header.strip().lower()
-    if host.startswith("["):
-        end = host.find("]")
-        name = host[: end + 1] if end != -1 else host
-    else:
-        name = host.split(":", 1)[0]
-    return name in LOCAL_HOSTS
-
-
-def _origin_allowed(origin: str) -> bool:
-    parsed = urlsplit(origin.strip())
-    if parsed.scheme != "http" or not parsed.netloc:
-        return False
-    return _host_allowed(parsed.netloc)
 
 
 def _json_bytes(payload) -> bytes:
@@ -115,7 +99,7 @@ class WebServer:
             task.add_done_callback(self._tasks.discard)
         try:
             while True:
-                request = await self._read_request(reader)
+                request = await self._read_request(reader, writer)
                 if request is None:
                     return
                 method, target, headers, body = request
@@ -148,7 +132,22 @@ class WebServer:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _read_request(self, reader: asyncio.StreamReader) -> tuple[str, str, dict[str, str], bytes] | None:
+    def _check(self, path: str, headers: dict[str, str], host: str) -> None:
+        """Before anything else is read. Fails unless the request may go on."""
+        if headers.get("host") != host:
+            raise _HttpError(HTTPStatus.FORBIDDEN, f"Use http://{host}/")
+        if not path.startswith("/api/"):
+            return
+        if headers.get("origin", f"http://{host}") != f"http://{host}":
+            raise _HttpError(HTTPStatus.FORBIDDEN, "Cross-origin requests are not allowed.")
+        if path != "/api/sign-in" and not self._device(headers):
+            raise _HttpError(HTTPStatus.UNAUTHORIZED, "Not signed in.", rpc.UNAUTHORIZED)
+
+    def _device(self, headers: dict[str, str]):
+        scheme, _, token = headers.get("authorization", "").partition(" ")
+        return self.hub.store.device(token) if scheme == "Bearer" and token else None
+
+    async def _read_request(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> tuple[str, str, dict[str, str], bytes] | None:
         try:
             raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), READ_TIMEOUT)
         except (asyncio.IncompleteReadError, TimeoutError):
@@ -170,6 +169,8 @@ class WebServer:
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "Malformed HTTP header.")
             name, value = line.split(":", 1)
             headers[name.strip().lower()] = value.strip()
+        path = urlsplit(target).path
+        self._check(path, headers, "%s:%d" % writer.get_extra_info("sockname")[:2])
         if "transfer-encoding" in headers:
             raise _HttpError(HTTPStatus.LENGTH_REQUIRED, "Chunked request bodies are not supported.")
         length = 0
@@ -178,7 +179,7 @@ class WebServer:
                 length = int(headers["content-length"])
             except ValueError:
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "Invalid Content-Length.") from None
-            if length < 0 or length > MAX_MESSAGE:
+            if length < 0 or length > (MAX_MESSAGE if path != "/api/sign-in" else MAX_SIGN_IN):
                 raise _HttpError(HTTPStatus.CONTENT_TOO_LARGE, "Request body too large.")
         body = b""
         if length:
@@ -191,18 +192,11 @@ class WebServer:
     async def _dispatch(
         self, method: str, target: str, headers: dict[str, str], body: bytes, writer: asyncio.StreamWriter, keep_alive: bool
     ) -> bool:
-        if not _host_allowed(headers.get("host", "")):
-            raise _HttpError(HTTPStatus.FORBIDDEN, "Only localhost access is allowed.")
         parsed = urlsplit(target)
         path = parsed.path
         query = parse_qs(parsed.query, keep_blank_values=True)
 
         if path.startswith("/api/"):
-            origin = headers.get("origin")
-            if origin and not _origin_allowed(origin):
-                raise _HttpError(HTTPStatus.FORBIDDEN, "Cross-origin requests are not allowed.")
-            if method in ("POST", "PUT", "PATCH", "DELETE") and headers.get("x-yond") != "1":
-                raise _HttpError(HTTPStatus.FORBIDDEN, "Missing X-Yond header.")
             return await self._handle_api(method, path, query, headers, body, writer, keep_alive)
 
         if method not in ("GET", "HEAD"):
@@ -224,7 +218,15 @@ class WebServer:
         segments = [unquote(part) for part in path.strip("/").split("/")]
         # segments[0] == "api"
         try:
+            if segments == ["api", "sign-in"] and method == "POST":
+                token = hub.store.pair(str(self._parse_json(body)["code"]), "Web browser")
+                if not token:
+                    raise RpcError(rpc.UNAUTHORIZED, "The link is used or expired.")
+                await self._send_json(writer, HTTPStatus.OK, {"token": token}, keep_alive=keep_alive)
+                return False
+
             if segments == ["api", "info"] and method == "GET":
+                hub.store.device_seen(self._device(headers)["id"])
                 payload = {
                     **describe(hub.store),
                     "agent": self._agent_state(),
@@ -256,7 +258,7 @@ class WebServer:
                     return False
 
             if segments == ["api", "sessions", "stream"] and method == "GET":
-                await self._stream_sessions(writer)
+                await self._while_signed_in(headers, self._stream_sessions(writer))
                 return True
 
             if len(segments) >= 3 and segments[:2] == ["api", "sessions"]:
@@ -284,7 +286,7 @@ class WebServer:
                 if rest == ["stream"] and method == "GET":
                     after_raw = headers.get("last-event-id") or query.get("after", ["0"])[0]
                     after = self._parse_int(after_raw, "after")
-                    await self._stream_session(writer, session_id, after)
+                    await self._while_signed_in(headers, self._stream_session(writer, session_id, after))
                     return True
 
                 if rest == ["prompt"] and method == "POST":
@@ -371,6 +373,21 @@ class WebServer:
                 keep_alive=keep_alive,
             )
             return False
+
+    async def _while_signed_in(self, headers: dict[str, str], stream) -> None:
+        async def watch() -> None:
+            while self._device(headers):
+                await asyncio.sleep(REVOCATION_CHECK)
+
+        tasks = [asyncio.create_task(stream), asyncio.create_task(watch())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if tasks[0].done():
+                tasks[0].result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _stream_sessions(self, writer: asyncio.StreamWriter) -> None:
         hub = self.hub
@@ -578,8 +595,9 @@ class RunningWebServer:
         await self._server.wait_closed()
 
 
-async def start_web_server(hub: Hub, port: int, *, static_dir: Path | None = None) -> RunningWebServer:
-    """Starts the localhost-only HTTP REST + SSE server on 127.0.0.1:port."""
+async def start_web_server(hub: Hub, port: int, *, static_dir: Path | None = None, listening: int | None = None) -> RunningWebServer:
+    """On 127.0.0.1:port, or on a socket that listens already: the file descriptor that another yondd has left us."""
     handler = WebServer(hub, static_dir=static_dir)
-    server = await asyncio.start_server(handler.handle_client, "127.0.0.1", port, reuse_address=True)
+    where = {"host": "127.0.0.1", "port": port} if listening is None else {"sock": socket.socket(fileno=listening)}
+    server = await asyncio.start_server(handler.handle_client, **where)
     return RunningWebServer(server, handler)
