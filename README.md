@@ -15,3 +15,5 @@ allow, and they can start cloud machines if you say yes. The details are in [bac
 I made it because I couldn't install Google's Antigravity Android app where I live.
 
 If you want to use it or fork it, ask your agent how.
+
+Licensed under either [Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT).
