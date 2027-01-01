@@ -10,8 +10,9 @@ android {
         applicationId = "app.yond"
         minSdk = 26
         targetSdk = 36 // 37 adds a runtime permission for reaching servers on the local network
-        versionCode = 1
-        versionName = "0.1.0"
+        // Goes up with every commit, so that one can tell on the phone which build it has.
+        versionCode = providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
+        versionName = "0.1.$versionCode"
         androidResources.localeFilters += listOf("en")
     }
 
