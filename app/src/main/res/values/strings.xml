@@ -6,7 +6,7 @@
     <string name="reading_older">Loading older messages from this phone…</string>
     <string name="fetching">Fetching from yondd…</string>
     <string name="fetching_percent">Fetching from yondd… %1$d%%</string>
-    <string name="updating">yondd is looking for new messages…</string>
+    <string name="updating">Syncing…</string>
     <string name="sessions_title">Conversations</string>
     <string name="sessions_empty">No conversations yet</string>
     <plurals name="older">
