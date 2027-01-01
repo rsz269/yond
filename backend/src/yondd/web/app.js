@@ -204,6 +204,7 @@ function upsertSession(session) {
 }
 
 function removeSession(sessionId) {
+  saveDraft({ id: sessionId }, "");
   state.sessions = state.sessions.filter((s) => s.sessionId !== sessionId);
   renderSessions();
   if (state.active?.id === sessionId) {
@@ -224,6 +225,26 @@ async function refreshSessions() {
 }
 
 // --- Active Conversation Lifecycle ---
+
+// What is in the message input, for each conversation, and for a new one by its folder and agent.
+const draftKey = (chat) => `yond-draft:${chat.id || `new:${chat.agent || ""}:${chat.cwd}`}`;
+const draftOf = (chat) => localStorage.getItem(draftKey(chat)) || "";
+
+function saveDraft(chat, text) {
+  try {
+    if (text.trim()) localStorage.setItem(draftKey(chat), text);
+    else localStorage.removeItem(draftKey(chat));
+  } catch {
+    // no room; then it is only in the input
+  }
+}
+
+/** Whatever changes it. */
+function setInput(chat, text) {
+  $("message-input").value = text;
+  autoSizeInput();
+  saveDraft(chat, text);
+}
 
 function closeActive(discardIfEmpty = true) {
   const cur = state.active;
@@ -278,9 +299,10 @@ function openConversation(id, cwd, agent, initialSession = null) {
   $("welcome").classList.add("hidden");
   $("chat-pane").classList.remove("hidden");
   $("app").classList.add("in-chat");
-  $("message-input").value = "";
+  $("message-input").value = draftOf(chat);
   autoSizeInput();
 
+  if (!id) history.replaceState(null, "", `#/new/${encodeURIComponent(cwd)}/${encodeURIComponent(agent || "")}`);
   if (id) {
     history.replaceState(null, "", `#/session/${encodeURIComponent(id)}`);
     startFollowing(chat);
@@ -371,9 +393,12 @@ async function ensureSession(chat) {
     .newSession(chat.cwd, chat.agent)
     .then((created) => {
       const s = created.session;
+      saveDraft(chat, "");
       chat.id = s.sessionId;
       chat.conv.applySession(s);
       upsertSession(s);
+      if (state.active !== chat) return chat.id;
+      saveDraft(chat, $("message-input").value); // what has been written meanwhile
       history.replaceState(null, "", `#/session/${encodeURIComponent(chat.id)}`);
       startFollowing(chat);
       renderChatStatus();
@@ -862,8 +887,7 @@ async function sendMessage() {
   const attached = chat.attached;
   chat.attached = [];
   chat.error = null;
-  input.value = "";
-  autoSizeInput();
+  setInput(chat, "");
   state.following = true;
 
   const outgoing = { id: genId(), text: text.replace(/^\n+|\n+$/g, ""), attached, abort: new AbortController() };
@@ -886,11 +910,11 @@ async function sendMessage() {
     }
   } catch (err) {
     if (outgoing.abort.signal.aborted) return; // it has arrived
+    const unsent = [outgoing.text, state.active === chat ? input.value : draftOf(chat)].filter((s) => s.trim()).join("\n\n");
+    if (state.active !== chat) saveDraft(chat, unsent);
     if (state.active === chat) {
       chat.outgoing = chat.outgoing.filter((m) => m !== outgoing);
-      const current = input.value;
-      input.value = [outgoing.text, current].filter((s) => s.trim()).join("\n\n");
-      autoSizeInput();
+      setInput(chat, unsent);
       chat.attached = [...attached, ...chat.attached].slice(0, MAX_ATTACHED);
       chat.error = `Not sent: ${err.message}`;
       renderOutgoing(chat);
@@ -1167,7 +1191,10 @@ function wireEvents() {
   });
 
   const input = $("message-input");
-  input.addEventListener("input", autoSizeInput);
+  input.addEventListener("input", () => {
+    autoSizeInput();
+    if (state.active) saveDraft(state.active, input.value);
+  });
   input.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
       ev.preventDefault();
@@ -1267,6 +1294,11 @@ async function boot() {
   updateServerStatus();
 
   const openFromHash = () => {
+    const fresh = /^#\/new\/([^/]+)\/([^/]*)$/.exec(location.hash);
+    if (fresh) {
+      const [cwd, agent] = fresh.slice(1).map(decodeURIComponent);
+      return openConversation(null, cwd, agent || null);
+    }
     const m = /^#\/session\/(.+)$/.exec(location.hash);
     if (!m) {
       if (state.active) closeActive(true);
