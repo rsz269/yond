@@ -31,11 +31,14 @@
 
     <string name="not_paired">Talk to the coding agent on your computer</string>
     <string name="pair_title">Pair with a computer</string>
-    <string name="pair_help">Run “yondd pair” on the computer, then scan its QR code with the camera or paste the link here. The link works once, for five minutes.</string>
+    <string name="pair_help">Run “yondd pair” on the computer, then scan its QR code or paste the link here. The link works once, for five minutes.</string>
     <string name="pair_hint">yond://pair?…</string>
     <string name="pair_button">Pair</string>
     <string name="pair_with">This link is for %1$s.</string>
     <string name="pair_busy">Pairing…</string>
+    <string name="scan">Scan QR code</string>
+    <string name="scan_failed">Could not scan: %1$s. You can paste the link instead.</string>
+    <string name="pair_incomplete">Part of the link is missing. Scan the code with the button above, or copy the whole link.</string>
     <string name="pair_bad_link">That is not a pairing link.</string>
     <string name="pair_rejected">The link was used already or is too old. Make a new one.</string>
     <string name="unpair">Unpair</string>

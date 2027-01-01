@@ -13,6 +13,10 @@ import app.yond.core.ConnectionException
 import app.yond.core.NOT_PAIRED
 import app.yond.core.PairingLink
 import app.yond.core.RpcException
+import com.google.mlkit.common.MlKit
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.launch
 
 /** Pairs with a daemon, from a pasted link or one opened from another app. */
@@ -29,23 +33,35 @@ class PairActivity : Activity() {
         button = findViewById(R.id.pair)
         status = findViewById(R.id.status)
         button.setOnClickListener { pair() }
-        if (savedInstanceState == null) fill(intent)
+        findViewById<Button>(R.id.scan).setOnClickListener { scan() }
+        if (savedInstanceState == null) intent.dataString?.let(::fill)
+    }
+
+    /** With Google's scanner, which needs no permission from us, since it gives us only what it has read. */
+    private fun scan() {
+        if (!scannerReady) MlKit.initialize(applicationContext)
+        scannerReady = true
+        val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { it.rawValue?.let(::fill) }
+            .addOnFailureListener { status.text = getString(R.string.scan_failed, it.message.orEmpty()) }
     }
 
     /** Only fills it in: the user still confirms. */
-    private fun fill(intent: Intent) {
-        val text = intent.dataString ?: return
+    private fun fill(text: String) {
         link.setText(text)
-        PairingLink.parse(text)?.let { status.text = getString(R.string.pair_with, "${it.host}:${it.port}") }
+        status.text = PairingLink.parse(text)?.let { getString(R.string.pair_with, "${it.host}:${it.port}") }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        fill(intent)
+        intent.dataString?.let(::fill)
     }
 
     private fun pair() {
-        val parsed = PairingLink.parse(link.text.toString()) ?: return status.setText(R.string.pair_bad_link)
+        val text = link.text.trim()
+        val parsed = PairingLink.parse(text.toString())
+            ?: return status.setText(if (text.startsWith("yond://pair")) R.string.pair_incomplete else R.string.pair_bad_link)
         button.isEnabled = false
         status.setText(R.string.pair_busy)
         app.scope.launch {
@@ -72,5 +88,9 @@ class PairActivity : Activity() {
     override fun onNavigateUp(): Boolean {
         finish()
         return true
+    }
+
+    private companion object {
+        var scannerReady = false // once for the whole process
     }
 }

@@ -43,6 +43,7 @@ dependencies {
     implementation("androidx.core:core:1.20.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation(project(":core"))
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0") // the scanner itself is part of Google Play services
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18") // the screens, without a device

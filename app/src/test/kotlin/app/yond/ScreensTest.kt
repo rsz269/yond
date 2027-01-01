@@ -137,6 +137,25 @@ class ScreensTest {
         until("offline") { "Cannot reach" in again.actionBar!!.subtitle }
     }
 
+    @Test fun scanningWithoutGooglePlay() {
+        val pairing = start(PairActivity::class.java)
+        repeat(2) {
+            pairing.findViewById<TextView>(R.id.status).text = ""
+            pairing.findViewById<View>(R.id.scan).performClick()
+            shows(pairing, "You can paste the link instead.")
+        }
+        picture(pairing, "scan")
+    }
+
+    @Test fun linksThatAreNotWhole() {
+        val pairing = start(PairActivity::class.java)
+        for ((text, answer) in listOf("yond://pair?host=192.168.1.18:7458" to "Part of the link is missing", "https://example.com" to "not a pairing link")) {
+            pairing.findViewById<EditText>(R.id.link).setText(text)
+            pairing.findViewById<View>(R.id.pair).performClick()
+            shows(pairing, answer)
+        }
+    }
+
     @Test fun markdown() = showMarkdown("markdown")
 
     @Test @Config(qualifiers = "+night") fun markdownAtNight() = showMarkdown("markdown-night")

@@ -81,5 +81,5 @@ with Robolectric, which runs Android's own code for them, and leaves pictures in
 
 - The connection is open only while the app is on screen, and a few seconds longer.
 - Classic Views and RecyclerView; no Compose, AppCompat or Material library.
-- Besides `core`, `androidx.core` and `androidx.recyclerview` are the only direct dependencies. Weigh any
-  addition by what it does to release APK size and startup time.
+- Besides `core`, `androidx.core`, `androidx.recyclerview` and Google's code scanner (170 KB, set up only when
+  used) are the only direct dependencies. Weigh any addition by what it does to release APK size and startup time.
