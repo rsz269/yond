@@ -58,6 +58,7 @@ class Chat internal constructor(
     val running get() = conversation.running
     val plan: List<Step> get() = if (running) conversation.plan else emptyList()
     val title: String? get() = conversation.title
+    /** Whether a terminal has it open. Until that closes, we can only read. */
     val terminal: Boolean get() = conversation.terminal
     val context: Context? get() = conversation.context
 
@@ -155,6 +156,9 @@ class Chat internal constructor(
         act { it.answer(id!!, question.requestId, option.id) }
         listener?.onStatus()
     }
+
+    /** Gets what has been said in the terminal. */
+    fun refresh() = act { it.refresh(id!!) }
 
     fun stop() = act { it.cancel(id!!) }
 
@@ -263,11 +267,11 @@ class Chat internal constructor(
     private fun write(history: History, batch: List<Update>) {
         val events = ArrayList<Update.Event>()
         for (update in batch) {
-            if (update is Update.Event) events += update
-            if (update == Update.Reset) {
+            if (update == Update.Reset || (update is Update.Event && update.startsOver)) {
                 events.clear()
                 history.clear()
             }
+            if (update is Update.Event) events += update
         }
         history.add(events)
     }

@@ -196,6 +196,37 @@ class ScreensTest {
         shows(conversation, "--continue --quiet")
     }
 
+    @Test fun besideATerminal() {
+        daemon.start()
+        pairByLink()
+        val conversation = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path))
+        type(conversation, "hello")
+        shows(conversation, "you said hello")
+        val terminal = daemon.terminal("s1")
+        shows(conversation, "Read-only: a terminal")
+        for (id in listOf(R.id.input, R.id.send)) assertEquals(View.GONE, conversation.findViewById<View>(id).visibility)
+        daemon.sayInTerminal("s1", "one")
+        tap(conversation, "Refresh")
+        shows(conversation, "answer to one")
+        assertEquals(1, texts(conversation).split("you said hello").size - 1)
+        picture(conversation, "terminal")
+        daemon.sayInTerminal("s1", "two")
+        terminal.outputStream.close()
+        shows(conversation, "answer to two")
+        until("the input") { conversation.findViewById<View>(R.id.input).visibility == View.VISIBLE }
+        assertTrue("Read-only" !in texts(conversation))
+        type(conversation, "three")
+        shows(conversation, "you said three")
+
+        // The same from the cache.
+        open.last().pause().stop().destroy()
+        open.removeAt(open.lastIndex)
+        daemon.stop()
+        val again = start(ConversationActivity::class.java, conversation.intent.putExtra("id", "s1"))
+        shows(again, "you said three")
+        for (text in listOf("you said hello", "answer to one", "answer to two")) assertEquals(text, 2, texts(again).split(text).size)
+    }
+
     @Test fun markdown() = showMarkdown("markdown")
 
     @Test @Config(qualifiers = "+night") fun markdownAtNight() = showMarkdown("markdown-night")

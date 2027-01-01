@@ -67,6 +67,10 @@ class ConversationActivity : Activity(), Chat.Listener {
             chat.send(text)
         }
         findViewById<View>(R.id.stop).setOnClickListener { chat.stop() }
+        findViewById<View>(R.id.terminal_refresh).setOnClickListener {
+            following = true
+            chat.refresh()
+        }
         findViewById<View>(R.id.usage).setOnClickListener { explainUsage() }
         findViewById<View>(R.id.error).setOnClickListener {
             chat.clearError()
@@ -128,11 +132,13 @@ class ConversationActivity : Activity(), Chat.Listener {
         val cwd = intent.getStringExtra(EXTRA_CWD).orEmpty()
         title = clean(chat.title ?: intent.getStringExtra(EXTRA_TITLE) ?: getString(R.string.new_session))
         actionBar?.subtitle = connectionProblem(app.backend.state.value)
-            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else if (chat.terminal) getString(R.string.status_terminal) else clean(cwd.trimEnd('/').substringAfterLast('/'))
+            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else clean(cwd.trimEnd('/').substringAfterLast('/'))
         findViewById<TextView>(R.id.empty).let {
             it.visibility = if (chat.rows.isEmpty()) View.VISIBLE else View.GONE
             it.setText(if (chat.loading) R.string.loading else R.string.conversation_empty)
         }
+        for (id in listOf(R.id.input, R.id.send)) findViewById<View>(id).visibility = if (chat.terminal) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.terminal).visibility = if (chat.terminal) View.VISIBLE else View.GONE
         findViewById<View>(R.id.stop).visibility = if (chat.running) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.error).showIf(chat.error?.let(::clean))
         findViewById<TextView>(R.id.plan).showIf(plan(chat.plan))

@@ -150,7 +150,7 @@ class Conversation(cwd: String? = null) {
         when (update) {
             is Update.Event -> {
                 lastSeq = update.seq
-                add(update.data)
+                if (update.startsOver) clear() else add(update.data)
             }
             is Update.Changed -> {
                 title = update.session.title
@@ -163,12 +163,7 @@ class Conversation(cwd: String? = null) {
                 summary = update.session
             }
             Update.Reset -> {
-                list.clear()
-                touched = 0
-                calls.clear()
-                messageIds.clear()
-                plan = emptyList()
-                context = null
+                clear()
                 lastSeq = 0
                 complete = false
             }
@@ -188,6 +183,15 @@ class Conversation(cwd: String? = null) {
                 }
             }
         }
+    }
+
+    private fun clear() {
+        list.clear()
+        touched = 0
+        calls.clear()
+        messageIds.clear()
+        plan = emptyList()
+        context = null
     }
 
     private fun add(data: JsonObject) {

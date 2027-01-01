@@ -54,6 +54,24 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
         return ProcessBuilder("flock", lock.path, "cat").start()
     }
 
+    /** Somebody says something to the agent in that terminal. */
+    fun sayInTerminal(id: String, text: String) {
+        val script = """
+            import json, os, sqlite3, sys
+            state, folder, id, text = sys.argv[1:]
+            found = json.load(open(state))
+            found["sessions"][id]["history"] += [["user_message_chunk", text], ["agent_message_chunk", "answer to " + text]]
+            json.dump(found, open(state, "w"))
+            os.makedirs(folder, exist_ok=True)
+            db = sqlite3.connect(folder + "/" + id + ".db")
+            db.execute("CREATE TABLE IF NOT EXISTS steps (idx integer primary key, step_type integer, metadata blob)")
+            db.execute("INSERT INTO steps (step_type, metadata) VALUES (14, ?)", (text,))
+            db.commit()
+        """.trimIndent()
+        val done = ProcessBuilder("/usr/bin/python3", "-c", script, state.path, File(home, ".gemini/antigravity-cli/conversations").path, id, text).inheritIO().start()
+        check(done.waitFor() == 0)
+    }
+
     fun link() = PairingLink.parse(run("pair", "--address", "127.0.0.1").inputStream.bufferedReader().readLines().first { it.startsWith("yond://") })!!
 
     override fun close() {

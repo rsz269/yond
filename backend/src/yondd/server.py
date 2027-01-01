@@ -99,6 +99,9 @@ class Client:
                 return {}
             case "_yond/session/subscribe":
                 return await self._subscribe(params["sessionId"], int(params.get("after", 0)))
+            case "_yond/session/refresh":
+                await hub.open(params["sessionId"])
+                return {}
             case "_yond/session/unsubscribe":
                 if task := self.subscriptions.pop(params["sessionId"], None):
                     task.cancel()

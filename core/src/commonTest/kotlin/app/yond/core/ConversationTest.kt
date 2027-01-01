@@ -20,6 +20,18 @@ class ConversationTest {
         conversation.apply(Update.Changed(Session("s", "/p", "T", "", lastSeq, running, permissions)))
     private fun <T> item(index: Int) = @Suppress("UNCHECKED_CAST") (conversation.items[index] as T)
 
+    @Test fun startsOverInTheMiddle() {
+        val conversation = Conversation("/p")
+        fun add(seq: Long, json: String) = conversation.apply(Update.Event(seq, Json.parseToJsonElement(json).jsonObject))
+        add(1, """{"sessionUpdate":"user_message_chunk","messageId":"m","content":{"type":"text","text":"old"}}""")
+        conversation.takeChanged()
+        add(2, """{"sessionUpdate":"_yond/history_replaced"}""")
+        assertEquals(0, conversation.items.size)
+        add(3, """{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"new"}}""")
+        assertEquals(listOf("new"), conversation.items.map { (it as Message).text })
+        assertEquals(0 to 3L, conversation.takeChanged() to conversation.lastSeq)
+    }
+
     @Test fun messages() {
         say("do it", "m1", "user_message")
         say("hm", kind = "agent_thought")

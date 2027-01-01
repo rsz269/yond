@@ -58,6 +58,7 @@ class Agent:
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
         self._tasks: set[asyncio.Task] = set()
+        self._restarting = False
 
     @property
     def ready(self) -> bool:
@@ -72,11 +73,28 @@ class Agent:
                 await self._run_once()
             except (OSError, RpcError, TimeoutError, ValueError) as exc:
                 log.error("agent failed: %s", exc or type(exc).__name__)
+            if self._restarting:
+                self._restarting = False
+                continue
             if time.monotonic() - started > self.max_backoff:
                 backoff = self.first_backoff
             log.warning("restarting the agent in %gs", backoff)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self.max_backoff)
+
+    async def restart(self) -> None:
+        """For an agent that has forgotten everything. It is ready when this returns."""
+        before = self.generation
+        if self.ready and self._process and self._process.stdin:
+            self._restarting = True
+            self._ready.clear()  # requests from now on wait for the next one
+            self._process.stdin.close()
+        try:
+            async with asyncio.timeout(self.ready_timeout):
+                while self.generation == before:
+                    await self._ready.wait()
+        except TimeoutError:
+            raise AgentUnavailable("The agent is not running.") from None
 
     async def request(self, method: str, params: dict, timeout: float | None = None) -> dict:
         """Waits for the agent to be up, then asks it. No timeout by default: a turn may take hours."""

@@ -64,7 +64,10 @@ data class Limit(val kind: Kind, val remaining: Int, val resetsAt: String?) {
 /** What following a conversation brings. */
 sealed interface Update {
     /** Something happened in it: an ACP session/update or one of the daemon's own, numbered [seq] and up from 1. */
-    class Event(val seq: Long, val data: JsonObject) : Update
+    class Event(val seq: Long, val data: JsonObject) : Update {
+        /** Whether the events before this one no longer count, since the conversation has gone on elsewhere. */
+        val startsOver: Boolean get() = data.text("sessionUpdate") == "_yond/history_replaced"
+    }
 
     /** Its summary now. */
     class Changed(val session: Session) : Update

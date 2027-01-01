@@ -52,6 +52,9 @@ class Store:
         self.db = sqlite3.connect(path, autocommit=True)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;" + SCHEMA)
+        if "mark" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
+            # The fingerprint of the agent's own record when `events` was last the same.
+            self.db.execute("ALTER TABLE sessions ADD COLUMN mark TEXT")
         self.db.execute("INSERT OR IGNORE INTO meta VALUES ('server_id', ?)", (str(uuid.uuid4()),))
 
     def get_meta(self, key: str) -> str | None:
@@ -112,6 +115,24 @@ class Store:
 
     def last_seq(self, session_id: str) -> int:
         return self.db.execute("SELECT coalesce(max(seq), 0) FROM events WHERE session_id = ?", (session_id,)).fetchone()[0]
+
+    def replace_events(self, session_id: str, updates: list[dict]) -> None:
+        """
+        Puts other events in place of what there is. The numbers go on, after an event that tells clients to drop
+        what they have, so that those who were away notice too.
+        """
+        last = self.last_seq(session_id)
+        self.db.execute("BEGIN")
+        try:
+            if last:
+                self.append(session_id, {"sessionUpdate": "_yond/history_replaced"})
+                self.db.execute("DELETE FROM events WHERE session_id = ? AND seq <= ?", (session_id, last))
+            for update in updates:
+                self.append(session_id, update)
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
 
     def clear_events(self, session_id: str) -> None:
         self.db.execute("DELETE FROM events WHERE session_id = ?", (session_id,))

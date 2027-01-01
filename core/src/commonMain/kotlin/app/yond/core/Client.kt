@@ -221,6 +221,12 @@ class Client(
         }
     }
 
+    /** Has the daemon look whether the conversation has gone on in a terminal. Followers are told. */
+    suspend fun refresh(id: String) {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        socket.call("_yond/session/refresh", params(id))
+    }
+
     /** Deletes the daemon's record. The agent may keep its own. */
     suspend fun delete(id: String) {
         val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)

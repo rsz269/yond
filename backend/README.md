@@ -47,6 +47,13 @@ of `agy`'s conversations. It can leave things in `root` that you run later, such
 Sessions in other folders are not listed, and cannot be continued.
 `--no-sandbox` turns all of this off.
 
+## Sessions that are open in a terminal
+
+They can be read but not written to, and what is said there shows when one opens the session or refreshes it. `agy`
+keeps a session in memory and saves over what another `agy` has added, so two at once would lose messages. For the same
+reason `yondd` gets such a session from a new `agy`, and restarts its own before going on with it. It recognizes them by
+`agy`'s files: `presence/*.lock`, and the `steps` in `conversations/*.db`.
+
 ## Tests
 
     uv run pytest                                      # a fake agent, a few seconds
@@ -79,6 +86,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | `session/set_mode`, `session/set_model`, `session/set_config_option` | Passed to the agent |
 | `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
 | `_yond/session/unsubscribe {sessionId}` | |
+| `_yond/session/refresh {sessionId}` | Looks whether the session has gone on in a terminal. Subscribing does so too |
 | `_yond/usage {sessionId}` | What is left of the quota for the session's model: `limits: [{kind, remaining, resetsAt}]`, with `kind` `session` or `week`, `remaining` in percent and `resetsAt` if known. Comes from `agy`'s `/usage`, which uses none of it |
 | `_yond/session/delete {sessionId}` | Deletes the daemon's record and hides the session. `agy` keeps its own copy: ACP cannot delete it |
 | `_yond/permission/answer {sessionId, requestId, optionId}` | The first answer counts |
@@ -87,7 +95,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 
 | Method | |
 |---|---|
-| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}` |
+| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}`, `_yond/history_replaced` (drop all events before this one) |
 | `_yond/session/changed {session}`, `_yond/session/deleted {sessionId}` | For every session, subscribed or not |
 | `_yond/agent {ready, ...}` | The agent went up or down |
 

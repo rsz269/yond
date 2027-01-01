@@ -75,6 +75,20 @@ async def test_live(tmp_path):
             said = "".join(u["update"]["content"]["text"] for u in phone.updates(session)[-6:] if u["update"]["sessionUpdate"] == "agent_message_chunk")
             assert "heron" in said.lower()
             assert (await phone.call("_yond/usage", sessionId=session))["limits"]  # resumed
+
+            # Somebody goes on with it in a terminal, and then we do. Nobody's words are lost.
+            go_on = ["agy", "-r", session, "-p", "Remember the word falcon too. Reply only: ok"]
+            await asyncio.to_thread(subprocess.run, go_on, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=40)
+            await phone.call("_yond/session/refresh", sessionId=session)
+            await phone.until(lambda p: any("falcon" in str(u["update"]) for u in p.updates(session)))
+            before = len(phone.updates(session))
+            await turn("List all the words I asked you to remember. Reply with only them.")
+            said = str([u["update"] for u in phone.updates(session)[before:] if u["update"]["sessionUpdate"] == "agent_message_chunk"]).lower()
+            assert "heron" in said and "falcon" in said
+            load = ["agy", "-r", session, "-p", "Quote my messages in this conversation that contain the word remember, one per line."]
+            done = await asyncio.to_thread(subprocess.run, load, cwd=project, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
+            print("saved:", done.stdout)
+            assert "falcon" in done.stdout and "heron" in done.stdout
     finally:
         daemon.send_signal(signal.SIGTERM)
         assert daemon.wait(10) == 0

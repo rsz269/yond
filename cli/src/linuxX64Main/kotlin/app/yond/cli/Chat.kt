@@ -112,6 +112,7 @@ class Chat(private val client: Client, private var sessionId: String?, private v
             is Event.Updated -> {
                 if (event.update == Update.Deleted) throw Problem("This conversation has been deleted.")
                 if (event.update == Update.Reset) throw Problem("The daemon was set up anew while you were connected. Start again.")
+                if (!opening && (event.update as? Update.Event)?.startsOver == true) throw Problem("This conversation has gone on in a terminal. Open it again to see all of it.")
                 conversation.apply(event.update)
                 if (conversation.complete) opening = false
                 outgoing.removeAll { conversation.has(it.id) }
