@@ -1,6 +1,7 @@
 package app.yond.cli
 
 import app.yond.core.Session
+import app.yond.core.clean
 import kotlin.time.Instant
 
 const val ID_LENGTH = 8

@@ -6,15 +6,6 @@ import kotlin.test.assertEquals
 class TextTest {
     private fun rows(text: String, width: Int, first: String = "", rest: String = first) = wrap(text, width, first, rest).map { it.text }
 
-    @Test fun cleaning() {
-        assertEquals("plain é 日本\nx", clean("plain é 日本\nx"))
-        assertEquals("red text", clean("\u001b[1;31mred\u001b[0m text"))
-        assertEquals("ab", clean("a\u001b]0;title\u0007b"))
-        assertEquals("a]52;c;xb", clean("a\u001b]52;c;x\u0000b")) // not terminated: at least harmless
-        assertEquals("one\ntwo    x", clean("one\r\ntwo\tx\u0008\u009b"))
-        assertEquals("rm txt.exe", clean("rm \u202etxt.exe\u202c"))
-    }
-
     @Test fun widths() {
         assertEquals(listOf(3, 4, 1, 2, 1), listOf("abc", "日本", "e\u0301", "😀", "é").map { it.columns() })
     }
@@ -28,6 +19,19 @@ class TextTest {
         assertEquals(listOf("    indented", "code"), rows("    indented code", 14))
         assertEquals(listOf(""), rows("", 10))
         for (width in 1..30) for (row in wrap("a 日本語 word, averyveryverylongword 😀😀 x  y", width, "  ")) assertEquals(true, row.width <= maxOf(4, width))
+    }
+
+    @Test fun wrappingKeepsMarks() {
+        val text = "one two three"
+        val rows = wrap(text, 7, "> ", "  ", marks = listOf(Row.Mark(4, 13, BOLD)))
+        assertEquals(listOf("two", "three"), rows.flatMap { row -> row.marks.map { row.text.substring(it.start, it.end) } })
+    }
+
+    @Test fun links() {
+        fun link(url: String) = Row("x", marks = listOf(Row.Mark(0, 1, UNDERLINE, url))).render()
+        assertEquals("\u001b]8;;https://a.b/%C3%A9\u001b\\${UNDERLINE}x$RESET\u001b]8;;\u001b\\", link("https://a.b/é"))
+        assertEquals("${UNDERLINE}x$RESET", link("javascript:alert(1)"))
+        assertEquals(false, '\u0007' in link("https://a/\u0007") || "\u001b]0" in link("https://a/\u001b]0;t"))
     }
 
     @Test fun shortening() {

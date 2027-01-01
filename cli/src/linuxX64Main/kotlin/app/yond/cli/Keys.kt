@@ -1,5 +1,7 @@
 package app.yond.cli
 
+import app.yond.core.clean
+
 sealed interface Key {
     data class Text(val text: String) : Key
     data class Paste(val text: String) : Key

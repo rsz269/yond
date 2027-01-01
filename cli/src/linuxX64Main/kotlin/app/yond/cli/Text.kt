@@ -1,31 +1,46 @@
 package app.yond.cli
 
-/** One line on the screen: plain text and how all of it looks. */
-data class Row(val text: String, val style: String = "") {
+/** One line on the screen: plain text, how all of it looks, and how parts of it do. */
+data class Row(val text: String, val style: String = "", val marks: List<Mark> = emptyList()) {
+    data class Mark(val start: Int, val end: Int, val style: String, val url: String? = null)
+
     val width get() = text.columns()
-    fun render() = if (style.isEmpty()) text else "$style$text$RESET"
+
+    fun indented(by: String) = copy(text = by + text, marks = marks.map { it.copy(start = it.start + by.length, end = it.end + by.length) })
+
+    fun render(): String {
+        if (style.isEmpty() && marks.isEmpty()) return text
+        val cuts = (marks.flatMap { listOf(it.start, it.end) } + 0 + text.length).distinct().sorted()
+        return buildString {
+            for ((start, end) in cuts.zipWithNext()) {
+                val here = marks.filter { it.start <= start && it.end >= end }
+                val url = here.firstNotNullOfOrNull { it.url }?.let(::safeUrl)
+                val look = style + here.joinToString("") { it.style }
+                if (url != null) append("\u001b]8;;$url\u001b\\")
+                append(look).append(text, start, end)
+                if (look.isNotEmpty()) append(RESET)
+                if (url != null) append("\u001b]8;;\u001b\\")
+            }
+        }
+    }
+}
+
+/** For a link that the terminal can open. Null for what it should not. */
+private fun safeUrl(url: String): String? {
+    if (listOf("https://", "http://", "file:///", "mailto:").none { url.startsWith(it, ignoreCase = true) }) return null
+    return url.encodeToByteArray().joinToString("") { if (it in 0x21..0x7e) it.toInt().toChar().toString() else "%" + it.toHexString(HexFormat.UpperCase) }
 }
 
 const val RESET = "\u001b[0m"
 const val BOLD = "\u001b[1m"
 const val DIM = "\u001b[2m"
+const val ITALIC = "\u001b[3m"
+const val UNDERLINE = "\u001b[4m"
+const val STRIKE = "\u001b[9m"
 const val RED = "\u001b[31m"
 const val GREEN = "\u001b[32m"
 const val YELLOW = "\u001b[33m"
 const val CYAN = "\u001b[36m"
-
-/**
- * Text from outside, made harmless: without control characters, which could command the terminal, and without
- * those that make text look like something else by changing its direction.
- */
-fun clean(text: String): String {
-    if (text.none { it != '\n' && (it < ' ' || it in '\u007f'..'\u009f' || isDirection(it)) }) return text
-    // Colors and the like go as a whole, not only their first character.
-    return text.replace(SEQUENCE, "").replace("\t", "    ").filter { it == '\n' || !(it < ' ' || it in '\u007f'..'\u009f' || isDirection(it)) }
-}
-
-private val SEQUENCE = Regex("\u001b\\[[0-?]*[ -/]*[@-~]|\u001b\\][^\u0007\u001b]*(\u0007|\u001b\\\\)")
-private fun isDirection(char: Char) = char in '\u202a'..'\u202e' || char in '\u2066'..'\u2069' || char == '\u200e' || char == '\u200f'
 
 /** Calls [action] with the start and end of each code point, and how many columns it takes. */
 inline fun String.forEachCharacter(action: (start: Int, end: Int, columns: Int) -> Unit) {
@@ -57,27 +72,45 @@ fun columnsOf(code: Int): Int = when {
     else -> 1
 }
 
-/** Lays out clean text between words, after [first] on the first row and [rest], as wide, on the others. */
-fun wrap(text: String, width: Int, first: String = "", rest: String = first, style: String = ""): List<Row> {
+/**
+ * Lays out clean text between words, after [first] on the first row and [rest], as wide, on the others.
+ * [marks] are positions in the text.
+ */
+fun wrap(
+    text: String, width: Int, first: String = "", rest: String = first, style: String = "", marks: List<Row.Mark> = emptyList(), words: Boolean = true,
+): List<Row> {
     val room = maxOf(2, width - first.columns())
     val rows = ArrayList<Row>()
+    var lineStart = 0
     for (line in text.split("\n")) {
         var start = 0 // of the row
         var used = 0
         var space = -1 // the last place to break at
-        fun row(end: Int) { rows += Row((if (rows.isEmpty()) first else rest) + line.substring(start, end).trimEnd(), style) }
+        fun row(until: Int) {
+            var end = until
+            if (words) while (end > start && line[end - 1] == ' ') end--
+            val prefix = if (rows.isEmpty()) first else rest
+            val shift = prefix.length - lineStart - start
+            val inside = marks.mapNotNull { mark ->
+                val from = maxOf(mark.start, lineStart + start)
+                val to = minOf(mark.end, lineStart + end)
+                if (from < to) mark.copy(start = from + shift, end = to + shift) else null
+            }
+            rows += Row(prefix + line.substring(start, end), style, inside)
+        }
         line.forEachCharacter { from, _, columns ->
-            if (used + columns > room && line[from] != ' ') {
+            if (used + columns > room && (line[from] != ' ' || !words)) {
                 val end = if (space > start) space else from
                 row(end)
                 start = if (space > start) space + 1 else from
                 space = -1
                 used = line.substring(start, from).columns()
             }
-            if (line[from] == ' ' && line.substring(start, from).isNotBlank()) space = from // not in an indentation
+            if (words && line[from] == ' ' && line.substring(start, from).isNotBlank()) space = from // not in an indentation
             used += columns
         }
         row(line.length)
+        lineStart += line.length + 1
     }
     return rows
 }

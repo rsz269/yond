@@ -14,9 +14,14 @@ class Message internal constructor(val role: Role, internal val messageId: Strin
 
     val text: String get() = whole ?: parts.toString().also { whole = it }
 
+    /** The text as Markdown. */
+    val blocks: List<Block> get() = parsed ?: Markdown.parse(clean(text)).also { parsed = it }
+    private var parsed: List<Block>? = null
+
     internal fun add(part: String) {
         parts.append(part)
         whole = null
+        parsed = null
     }
 }
 
@@ -39,23 +44,10 @@ class ToolCall internal constructor() : Item {
         internal set
     var diffs: List<Diff> = emptyList()
         internal set
-}
 
-/** A file, before and after. No [old] text means that it is new, or that the agent did not say. */
-class Diff(val path: String, val old: String?, val new: String) {
-    /** What was replaced by what, in lines: everything between the first and last difference. */
-    val changed: Pair<List<String>, List<String>> by lazy(LazyThreadSafetyMode.NONE) {
-        val before = lines(old.orEmpty())
-        val after = lines(new)
-        val shorter = minOf(before.size, after.size)
-        var head = 0
-        while (head < shorter && before[head] == after[head]) head++
-        var tail = 0
-        while (tail < shorter - head && before[before.lastIndex - tail] == after[after.lastIndex - tail]) tail++
-        before.subList(head, before.size - tail) to after.subList(head, after.size - tail)
-    }
-
-    private fun lines(text: String) = if (text.isEmpty()) emptyList() else text.removeSuffix("\n").split("\n")
+    /** The files it is about. */
+    var paths: List<String> = emptyList()
+        internal set
 }
 
 class Permission internal constructor(val requestId: String, val call: ToolCall, val options: List<Option>, internal val seq: Long) : Item {
@@ -91,6 +83,10 @@ class Conversation {
         private set
     var title: String? = null
         private set
+
+    /** The folder the agent works in. */
+    var cwd: String? = null
+        private set
     var running = false
         private set
     var lastSeq = 0L
@@ -121,6 +117,7 @@ class Conversation {
             }
             is Update.Changed -> {
                 title = update.session.title
+                cwd = update.session.cwd
                 if (update.session.running) running = true
                 summary = update.session
             }
@@ -211,6 +208,7 @@ class Conversation {
         }
         data.obj("rawInput").let { input -> (input.text("CommandLine") ?: input.text("command"))?.let { call.command = it } }
         data.obj("rawOutput").int("exit_code")?.let { call.exitCode = it }
+        data.list("locations")?.let { found -> call.paths = found.mapNotNull { it.text("path") } }
         val content = data.list("content") ?: return
         call.output = content.mapNotNull { it.obj("content").text("text") }.joinToString("\n").let {
             if (it.startsWith("Command exited with code ")) it.substringAfter("\n\nCommand output:\n", it) else it // agy's

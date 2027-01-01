@@ -23,21 +23,59 @@ class TranscriptTest {
     private fun finished(width: Int = 40) = transcript.finished(width).map { it.text }
     private fun unfinished(width: Int = 40) = transcript.unfinished(width).map { it.text }
 
-    @Test fun messagesArePrintedLineByLine() {
+    @Test fun messagesArePrintedBlockByBlock() {
         running(true)
         say("go", "user_message")
         say("\\n\\nfirst")
         assertEquals(listOf("> go"), finished())
         assertEquals(listOf("", "first"), unfinished())
-        say(" line\\nsecond\\n")
-        assertEquals(listOf("", "first line"), finished())
-        assertEquals(listOf("second"), unfinished())
-        say("\\nthird")
-        assertEquals(listOf("second"), finished().dropLastWhile { it.isEmpty() })
-        assertEquals("third", unfinished().last())
+        say(" line\\nsecond\\n\\n") // could still go on, as far as anyone knows
+        assertEquals(emptyList(), finished())
+        assertEquals(listOf("", "first line", "second"), unfinished())
+        say("third\\n")
+        assertEquals(listOf("", "first line", "second"), finished())
+        assertEquals(listOf("", "third"), unfinished())
         running(false)
-        assertEquals("third", finished().last())
+        assertEquals(listOf("", "third"), finished())
         assertEquals(emptyList(), finished() + unfinished())
+    }
+
+    /** However the text arrives, what is printed on the way is what would be printed at the end. */
+    @Test fun arrivingInPieces() {
+        fun rows(pieces: List<String>, width: Int): List<String> {
+            val conversation = Conversation()
+            val transcript = Transcript(conversation)
+            var seq = 0L
+            val rows = ArrayList<String>()
+            conversation.apply(Update.Changed(Session("s", "/p", null, "", 999, true, 0)))
+            for (piece in pieces) {
+                val content = kotlinx.serialization.json.JsonPrimitive(piece)
+                val event = """{"sessionUpdate":"agent_message_chunk","messageId":"1","content":{"type":"text","text":$content}}"""
+                conversation.apply(Update.Event(++seq, Json.parseToJsonElement(event).jsonObject))
+                rows += transcript.finished(width).map { it.render() }
+            }
+            conversation.apply(Update.Changed(Session("s", "/p", null, "", seq, false, 0)))
+            return rows + transcript.finished(width).map { it.render() }
+        }
+        for (width in listOf(20, 60)) {
+            val whole = rows(listOf(MARKDOWN), width)
+            assertEquals(whole, rows(MARKDOWN.chunked(1), width))
+            for (cut in 1 until MARKDOWN.length) assertEquals(whole, rows(listOf(MARKDOWN.take(cut), MARKDOWN.drop(cut)), width), "cut at $cut")
+        }
+    }
+
+    @Test fun codeIsPrintedAsItArrives() {
+        running(true)
+        say("```sh\\nls\\ncd")
+        assertEquals(listOf("  ls"), finished())
+        assertEquals(listOf("  cd"), unfinished())
+    }
+
+    @Test fun editsNameTheirFileFromTheFolder() {
+        running(true)
+        call("a", "completed", ""","kind":"edit","content":[{"type":"diff","path":"/p/src/a.kt","oldText":"1\n","newText":"2\n"}]""")
+        call("b", "completed", ""","kind":"edit","content":[{"type":"diff","path":"/q/new","newText":"2\n"}]""")
+        assertEquals(listOf("● Edit src/a.kt +1 -1", "  1 - 1", "  1 + 2", "● Write /q/new +1", "  1 + 2"), finished())
     }
 
     @Test fun aWholeConversationAtOnce() {
@@ -65,7 +103,7 @@ class TranscriptTest {
         call("a", "completed", ""","rawOutput":{"exit_code":3},"content":[{"type":"content","content":{"type":"text","text":"$text"}}]""")
         assertEquals(listOf("● run a (exit code 3)", "  … 4 more lines") + (5..9).map { "  line $it" }, finished())
         call("b", "completed", ""","content":[{"type":"diff","path":"/a","oldText":"1\n2\n","newText":"1\n3\n"}]""")
-        assertEquals(listOf("● run b", "  - 2", "  + 3"), finished())
+        assertEquals(listOf("● run b +1 -1", "  1   1", "  2 - 2", "  2 + 3"), finished())
     }
 
     @Test fun questionsShowEverythingThatMatters() {
@@ -96,3 +134,51 @@ class TranscriptTest {
         for (wrong in listOf("b", "c")) assertEquals(true, runCatching { find(sessions, wrong) }.exceptionOrNull() is Problem)
     }
 }
+
+private val MARKDOWN = """
+# Title
+
+Some *text* with `code`,
+that **goes on** | here
+and a [link](https://example.com/a_b).
+
+- one
+- two
+  - nested
+    more
+
+  second paragraph
+- [x] done
+  ```kotlin
+  fun f() {
+
+      g()
+  }
+  ```
+Not in the list.
+
+1. first
+2. second
+
+   ```
+   x
+   ```
+
+> quoted **text**
+> - list
+
+| a | b |
+|---|--:|
+| 1 | 2 |
+| `x` | long cell text |
+
+    indented
+
+    code
+
+***
+~~~
+open
+
+  fence
+""".trimStart()

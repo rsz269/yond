@@ -57,14 +57,8 @@ class ConversationTest {
         add("""{"sessionUpdate":"tool_call","toolCallId":"c","kind":"edit","status":"completed","content":[
             {"type":"diff","path":"/p/a","oldText":"1\n2\n3\n4\n","newText":"1\nx\ny\n4\n"},{"type":"diff","path":"/p/b","newText":"n\n"}]}""")
         val (a, b) = item<ToolCall>(0).diffs
-        assertEquals(listOf("2", "3") to listOf("x", "y"), a.changed)
-        assertEquals(emptyList<String>() to listOf("n"), b.changed)
-    }
-
-    @Test fun repeatedLinesInEdits() {
-        assertEquals(emptyList<String>() to listOf("a"), Diff("", "a\na\n", "a\na\na\n").changed)
-        assertEquals(listOf("a") to emptyList(), Diff("", "a\na\n", "a\n").changed)
-        assertEquals(emptyList<String>() to emptyList(), Diff("", "a\n", "a\n").changed)
+        assertEquals(listOf("/p/a", 2, 2), listOf(a.path, a.added, a.removed))
+        assertEquals(listOf("/p/b", null, 1, 0), listOf(b.path, b.old, b.added, b.removed))
     }
 
     @Test fun plans() {

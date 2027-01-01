@@ -43,7 +43,7 @@ def test_work_with_permission(setup, term):
     chat.until("All done.")
     text = chat.until(READY)
     assert text[text.index("> work"):text.index("All done.")] == (
-        "> work\n\n  Hmm.\n\n● cat a.txt\n  one\n  two\n\n✓ Allow: cat a.txt\n\n● File a.txt\n  - two\n  + 2\n\n"
+        "> work\n\n  Hmm.\n\n● cat a.txt\n  one\n  two\n\n✓ Allow: cat a.txt\n\n● Edit /p/a.txt +1 -1\n  1   one\n  2 - two\n  2 + 2\n\n"
     )
     assert "Look" not in text  # the to-do list goes when the work is done
 
