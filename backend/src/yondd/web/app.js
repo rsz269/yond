@@ -876,8 +876,8 @@ async function sendMessage() {
 
 function autoSizeInput() {
   const el = $("message-input");
-  el.style.height = "auto";
-  el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  el.style.height = "auto"; // the scrollHeight is without the border
+  el.style.height = `${Math.min(el.scrollHeight + 2, 180)}px`;
 }
 
 // --- Modals: New Conversation, Settings, Usage, Delete, Lightbox ---

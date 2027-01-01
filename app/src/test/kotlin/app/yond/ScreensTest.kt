@@ -420,7 +420,7 @@ class ScreensTest {
         fun working() = views(conversation.window.decorView).any { it.id == R.id.working }
         assertTrue(!working())
         type(conversation, "wait")
-        until("the sign of work") { working() && "waiting" in texts(conversation) }
+        until("the sign of work") { working() && "Working…" in texts(conversation) && "waiting" in texts(conversation) }
         val list = conversation.findViewById<RecyclerView>(R.id.list)
         until("it in view") { (list.layoutManager as LinearLayoutManager).findLastCompletelyVisibleItemPosition() == list.adapter!!.itemCount - 1 }
         picture(conversation, "working")

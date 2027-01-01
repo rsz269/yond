@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light dark;
   --bg: #ffffff;
   --text: #191919;
   --dim: #66676b;
@@ -36,18 +37,20 @@
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 15px; line-height: 1.45; }
 .hidden { display: none !important; }
 .logo-text { fill: var(--text); }
+.logo-mark { filter: brightness(0.68); } /* it is made for a dark background */
+@media (prefers-color-scheme: dark) { .logo-mark { filter: none; } }
 
 /* Layout */
 .app { display: grid; grid-template-columns: 310px 1fr; height: 100vh; overflow: hidden; }
 .sidebar { display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); min-height: 0; }
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
-.mobile-only { display: none; }
+.icon-btn.mobile-only { display: none; }
 
 @media (max-width: 780px) {
   .app { grid-template-columns: 1fr; }
   .app.in-chat .sidebar { display: none; }
   .app:not(.in-chat) .main { display: none; }
-  .mobile-only { display: inline-flex; }
+  .icon-btn.mobile-only { display: inline-flex; } /* the list is not on the screen then */
 }
 
 /* Header & Buttons */
@@ -76,10 +79,11 @@ button:disabled { opacity: 0.45; cursor: default; }
 .sessions-list { flex: 1; overflow-y: auto; padding: 6px 0; }
 .session-row {
   position: relative; display: flex; align-items: flex-start; gap: 8px;
-  padding: 10px 14px; cursor: pointer; border-left: 3px solid transparent;
+  padding: 10px 14px 10px 12px; cursor: pointer; border-left: 5px solid transparent;
 }
 .session-row:hover { background: var(--panel); }
-.session-row.active { background: var(--panel); border-left-color: var(--accent); }
+.session-row.active { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); border-left-color: var(--accent); }
+.session-row.active .session-title { font-weight: 700; }
 .session-body { flex: 1; min-width: 0; }
 .session-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-folder { font-size: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -113,13 +117,16 @@ button:disabled { opacity: 0.45; cursor: default; }
 .usage-model { color: var(--dim); font-weight: 500; }
 .meters { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .meter { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
-.meter-track { width: 46px; height: 5px; background: var(--track); border-radius: 3px; overflow: hidden; display: inline-block; }
+.meter-track { width: 80px; height: 5px; background: var(--track); border-radius: 3px; overflow: hidden; display: inline-block; }
 .meter-fill { display: block; height: 100%; width: 0%; background: var(--accent); border-radius: 3px; }
 .meter.high .meter-fill { background: var(--warning); }
 .meter.critical .meter-fill { background: var(--removed); }
 .meter-pct { min-width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
 
-.plan-bar { padding: 7px 16px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 13px; color: var(--accent); }
+.plan-bar {
+  padding: 7px max(16px, calc((100% - 820px) / 2)); border-top: 1px solid var(--border); flex-shrink: 0;
+  font-size: 13px; color: var(--accent);
+}
 .error-bar { padding: 8px 16px; background: var(--removed); color: #fff; font-size: 13px; cursor: pointer; }
 
 /* Transcript */

@@ -16,6 +16,7 @@
     <string name="untitled">Untitled</string>
     <string name="now">Just now</string>
     <string name="status_running">Working</string>
+    <string name="working">Working…</string>
     <string name="status_terminal">Open in a terminal</string>
     <string name="terminal_warning">Read-only: a terminal is using this conversation. What happens there does not show here in real time.</string>
     <string name="refresh">Refresh</string>
