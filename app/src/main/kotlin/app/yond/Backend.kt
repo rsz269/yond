@@ -136,6 +136,17 @@ class Backend(
     private suspend fun picture(id: String, picture: Picture, height: Int?): ByteArray =
         _client.filterNotNull().mapLatest { it.picture(id, picture, height) }.first()
 
+    /** Deletes one in which nothing was said, if that works. */
+    internal fun discard(id: String) {
+        scope.launch {
+            try {
+                delete(id)
+            } catch (_: ConnectionException) {
+            } catch (_: RpcException) {
+            }
+        }
+    }
+
     /** Gets the list anew. Fails with a [ConnectionException]. */
     suspend fun refresh() {
         withTimeoutOrNull(REFRESH_MS) { _client.value?.refresh() } ?: throw ConnectionException(ConnectionException.Reason.UNREACHABLE)

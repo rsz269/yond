@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.text.format.DateUtils
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -17,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.yond.Change
@@ -39,6 +42,8 @@ import kotlinx.coroutines.withContext
 class ConversationActivity : Activity(), Chat.Listener {
     private lateinit var chat: Chat
     private lateinit var adapter: RowAdapter
+    private val working = WorkingAdapter()
+    private var settings: SettingsDialog? = null
     private lateinit var list: RecyclerView
     private lateinit var input: EditText
     private var watching: Job? = null
@@ -57,7 +62,7 @@ class ConversationActivity : Activity(), Chat.Listener {
         list.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true } // open at the end
         list.setHasFixedSize(true)
         list.itemAnimator = null // no cross-fade on every change while an answer comes in
-        list.adapter = adapter
+        list.adapter = ConcatAdapter(adapter, working)
         list.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top < oldBottom - oldTop && following) toEnd() // the keyboard, or a question
         }
@@ -85,6 +90,8 @@ class ConversationActivity : Activity(), Chat.Listener {
             onStatus()
         }
     }
+
+    private var wasTerminal = false
 
     /** Whether to keep the end in view. */
     private var following = true
@@ -114,7 +121,25 @@ class ConversationActivity : Activity(), Chat.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::chat.isInitialized && !isChangingConfigurations) chat.release()
+        settings?.dismiss()
+        if (::chat.isInitialized && !isChangingConfigurations) chat.release(done = isFinishing)
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(Menu.NONE, MENU_SETTINGS, Menu.NONE, R.string.settings).setIcon(R.drawable.settings).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        menu.findItem(MENU_SETTINGS).isVisible = ::chat.isInitialized && !chat.terminal
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId != MENU_SETTINGS) return super.onOptionsItemSelected(item)
+        settings?.dismiss()
+        settings = SettingsDialog(this, chat)
+        return true
     }
 
     override fun onNavigateUp(): Boolean {
@@ -199,6 +224,16 @@ class ConversationActivity : Activity(), Chat.Listener {
         findViewById<TextView>(R.id.error).showIf(chat.error?.let(::clean))
         findViewById<TextView>(R.id.plan).showIf(plan(chat.plan))
         chat.takeReturned()?.let { input.setText(listOf(it, input.text.toString()).filter(String::isNotBlank).joinToString("\n\n")) }
+        val isWorking = chat.running && chat.question == null
+        if (working.working != isWorking) {
+            working.working = isWorking
+            if (isWorking && following) toEnd()
+        }
+        if (wasTerminal != chat.terminal) {
+            wasTerminal = chat.terminal
+            invalidateOptionsMenu()
+        }
+        settings?.update()
         showAttached()
         showUsage()
         showQuestion()
@@ -270,6 +305,7 @@ class ConversationActivity : Activity(), Chat.Listener {
 
     companion object {
         private const val CHOOSE_PICTURES = 1
+        private const val MENU_SETTINGS = 1
         private const val EXTRA_ID = "id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_CWD = "cwd"

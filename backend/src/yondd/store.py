@@ -61,6 +61,9 @@ class Store:
         if "mark" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
             # The fingerprint of the agent's own record when `events` was last the same.
             self.db.execute("ALTER TABLE sessions ADD COLUMN mark TEXT")
+        if "settings" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
+            # What was chosen here for the model and so on, by option id. The agent forgets it when it restarts.
+            self.db.execute("ALTER TABLE sessions ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
         self.db.execute("INSERT OR IGNORE INTO meta VALUES ('server_id', ?)", (str(uuid.uuid4()),))
 
     def get_meta(self, key: str) -> str | None:
@@ -88,8 +91,8 @@ class Store:
         )
 
     def update_session(self, id: str, **values) -> None:
-        if "config" in values:
-            values["config"] = json.dumps(values["config"])
+        for name in values.keys() & {"config", "settings"}:
+            values[name] = json.dumps(values[name])
         columns = ", ".join(f"{name} = ?" for name in values)
         self.db.execute(f"UPDATE sessions SET {columns} WHERE id = ?", (*values.values(), id))
 

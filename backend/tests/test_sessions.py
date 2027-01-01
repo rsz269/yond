@@ -209,11 +209,50 @@ async def test_errors(daemon):
         assert (await phone.error("fs/read_text_file"))["code"] == -32601
 
 
-async def test_changing_the_mode(daemon):
+def settings(answer):
+    return {option["id"]: option["currentValue"] for option in answer["configOptions"]}
+
+
+async def test_settings(daemon):
     async with daemon.running(), daemon.phone() as phone:
-        session = await new(phone, daemon)
-        await phone.call("session/set_mode", sessionId=session, modeId="auto")
-        assert (await phone.call("_yond/session/subscribe", sessionId=session))["modes"]["currentModeId"] == "auto"
+        started = await phone.call("session/new", cwd=str(daemon.project))
+        session = started["session"]["sessionId"]
+        assert settings(started) == {"model": "gemini-4-neon", "thought_level": "high", "mode": "accept-edits"}
+        answer = await phone.call("session/set_config_option", sessionId=session, configId="mode", value="default")
+        assert settings(answer)["mode"] == "default"
+        await phone.call("session/set_config_option", sessionId=session, configId="thought_level", value="high")
+        await phone.call("session/set_config_option", sessionId=session, configId="mode", value="accept-edits")
+        answer = await phone.call("session/set_config_option", sessionId=session, configId="model", value="claude")
+        now = {"model": "claude", "thought_level": "low", "mode": "accept-edits"}
+        assert settings(answer) == now == settings(await phone.call("_yond/session/options", sessionId=session))
+        assert (await phone.error("session/set_config_option", sessionId=session, configId="thought_level", value="high"))["message"] == "No such choice"
+        changed = [n["params"]["session"]["_meta"] for n in phone.notes if n["method"] == "_yond/session/changed"][-1]
+        assert (changed["model"], changed["thinking"]) == ("Claude", "Low")
+
+        # The agent restarts, and has forgotten them.
+        await phone.prompt(session, "crash")
+        assert settings(await phone.call("_yond/session/options", sessionId=session)) == now
+        await phone.until(lambda p: daemon.hub.agent.ready)
+        await phone.prompt(session, "hello")
+        assert settings(await phone.call("_yond/session/subscribe", sessionId=session)) == now
+        sent = await daemon.hub.agent.request("session/resume", {"sessionId": session, "cwd": str(daemon.project)})
+        assert settings(sent) == now  # the agent's own view
+
+        # It is read anew after a terminal had it.
+        daemon.hub._mark = lambda id: "new"
+        await phone.call("_yond/session/refresh", sessionId=session)
+        assert settings(await phone.call("_yond/session/options", sessionId=session)) == now
+        kinds = {json.loads(event["data"])["sessionUpdate"] for event in daemon.store.events(session, 0, -1)}
+        assert "current_mode_update" not in kinds
+
+
+async def test_settings_of_sessions_from_elsewhere(daemon):
+    old = {"cwd": str(daemon.project), "title": "Old", "history": [["user_message_chunk", "hi"]]}
+    daemon.state.write_text(json.dumps({"starts": 0, "sessions": {"old": old}}))
+    async with daemon.running(), daemon.phone() as phone:
+        while not (await phone.call("session/list"))["sessions"]:
+            await asyncio.sleep(0.01)
+        assert settings(await phone.call("_yond/session/options", sessionId="old"))["mode"] == "default"  # as it was
 
 
 async def test_a_prompt_sent_twice_runs_once(daemon):

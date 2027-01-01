@@ -81,10 +81,11 @@ instead: the same protocol over plain `ws://`, with no pairing.
 |---|---|
 | `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` |
 | `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, `terminal` if it is open in an `agy` in a terminal, `model` and `thinking` once known, and `folder`, which is `cwd` as seen from the folder the agent may use |
-| `session/new {cwd}` | Answers like subscribe. `cwd` can be relative to the folder the agent may use |
+| `session/new {cwd}` | Answers like subscribe. The session starts in the mode `accept-edits`, if the agent has it: it edits files without asking, but still asks before commands. `cwd` can be relative to the folder the agent may use |
 | `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
 | `session/cancel {sessionId}` | |
-| `session/set_mode`, `session/set_model`, `session/set_config_option` | Passed to the agent |
+| `_yond/session/options {sessionId}` | The model, thinking level and mode, with what there is to choose from: ACP's `configOptions` |
+| `session/set_config_option {sessionId, configId, value}` | Changes one, and answers with all of them. `yondd` sets it again whenever the agent has restarted |
 | `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
 | `_yond/session/unsubscribe {sessionId}` | |
 | `_yond/session/refresh {sessionId}` | Looks whether the session has gone on in a terminal. Subscribing does so too |

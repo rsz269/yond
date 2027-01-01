@@ -16,6 +16,8 @@ import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import app.yond.ui.ConversationActivity
@@ -332,6 +334,47 @@ class ScreensTest {
             assertEquals(300 to 600, decodePicture(paint(300, 600, Color.RED, format), 2400).let { it.width to it.height })
         }
         for (data in listOf("", "no picture")) assertTrue(runCatching { decodePicture(data.toByteArray(), 100) }.exceptionOrNull() is IOException)
+    }
+
+    @Test fun settingsAndWork() {
+        daemon.start()
+        pairByLink()
+        val conversation = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path))
+        until("the connection") { conversation.actionBar!!.subtitle == "project" }
+        shadowOf(conversation).clickMenuItem(1)
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        val root = dialog.window!!.decorView
+        fun said() = views(root).filterIsInstance<TextView>().joinToString("\n") { it.text }
+        until("the settings") { "Gemini Neon" in said() && "High" in said() }
+        val accept = dialog.findViewById<Switch>(R.id.accept)
+        assertTrue(accept.isChecked)
+        shadowOf(Looper.getMainLooper()).idle()
+        val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        File("build/screens").apply { mkdirs() }.resolve("settings.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        accept.performClick()
+        until("the switch") { accept.isEnabled && !accept.isChecked }
+        dialog.findViewById<Spinner>(R.id.model_list).setSelection(1)
+        until("the model") { accept.isEnabled && "Claude" in said() && "Low" in said() }
+        assertTrue(!accept.isChecked)
+        dialog.dismiss()
+        shows(conversation, "Claude · Low")
+
+        fun working() = views(conversation.window.decorView).any { it.id == R.id.working }
+        assertTrue(!working())
+        type(conversation, "wait")
+        until("the sign of work") { working() && "waiting" in texts(conversation) }
+        val list = conversation.findViewById<RecyclerView>(R.id.list)
+        until("it in view") { !list.canScrollVertically(1) }
+        picture(conversation, "working")
+        conversation.findViewById<View>(R.id.stop).performClick()
+        shows(conversation, "Stopped.")
+        until("it to go") { !working() }
+        type(conversation, "ask")
+        shows(conversation, "Reject")
+        assertTrue(!working()) // it waits for us
+        tap(conversation, "Allow")
+        until("the end") { !working() && conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
     }
 
     @Test fun icon() {

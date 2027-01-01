@@ -56,6 +56,11 @@ data class Session(
     }
 }
 
+/** What can be chosen for a conversation, such as its model. */
+class Setting(val id: String, val value: String?, val choices: List<Choice>) {
+    class Choice(val value: String, val name: String)
+}
+
 /** How much of the user's quota is left, in percent, and when it is whole again, in ISO 8601. */
 data class Limit(val kind: Kind, val remaining: Int, val resetsAt: String?) {
     enum class Kind { SESSION, WEEK }

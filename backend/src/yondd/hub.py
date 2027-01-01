@@ -32,7 +32,8 @@ log = logging.getLogger("yondd.hub")
 CONFIG_KEYS = ("models", "modes", "configOptions")
 USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
 TERMINALS_CHECK = 2.0  # seconds; only while a client is connected
-FORWARDED = {"session/set_mode", "session/set_model", "session/set_config_option"}
+AUTO_ACCEPT = {"mode": "accept-edits"}  # what new sessions start with, if the agent has it
+ORDER = ("model", "thought_level", "mode")  # which levels there are depends on the model
 
 
 class Hub:
@@ -202,8 +203,9 @@ class Hub:
         answer = await self.agent.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
         id = answer["sessionId"]
         self.store.add_session(id, cwd, imported=True)
-        self._loaded[id] = (self.agent.generation, None)
-        self._keep_config(id, answer)
+        self.store.update_session(id, settings=AUTO_ACCEPT)
+        async with self._locks[id]:
+            await self._has_opened(id, None, answer)
         self._changed(id)
         return await self.open(id)
 
@@ -249,19 +251,41 @@ class Hub:
         if self._is_loaded(id):
             await self.agent.notify("session/cancel", {"sessionId": id})
 
-    async def forward(self, method: str, params: dict) -> dict:
-        """Settings the agent handles by itself."""
-        id = params["sessionId"]
+    async def options(self, id: str) -> dict:
+        """The model and other settings, with what there is to choose from."""
+        if not json.loads(self._require(id)["config"]).get("configOptions"):
+            await self.open(id)
+        return {"configOptions": json.loads(self._require(id)["config"]).get("configOptions") or []}
+
+    async def set_option(self, id: str, option: str, value: str) -> dict:
+        """Changes a setting, for as long as the session exists."""
         await self._load(id)
-        answer = await self.agent.request(method, params, timeout=60)
-        if method == "session/set_mode":
-            config = json.loads(self._require(id)["config"])
-            if modes := config.get("modes"):
-                modes["currentModeId"] = params.get("modeId")
-                self.store.update_session(id, config=config)
-        self._keep_config(id, answer)
+        async with self._locks[id]:
+            await self._set_option(id, option, value)
+            now_set = _values(json.loads(self._require(id)["config"]))
+            chosen = json.loads(self._require(id)["settings"]) | {option: value}
+            # Another model may not have the same levels.
+            self.store.update_session(id, settings={name: now_set.get(name, each) for name, each in chosen.items()})
         self._changed(id)
-        return answer
+        return await self.options(id)
+
+    async def _set_option(self, id: str, option: str, value: str) -> None:
+        answer = await self.agent.request("session/set_config_option", {"sessionId": id, "configId": option, "value": value}, timeout=30)
+        self._keep_config(id, answer)
+
+    async def _has_opened(self, id: str, mark: str | None, answer: dict) -> None:
+        """The running agent has the session now, with settings of its own. Brings back what was chosen."""
+        self._loaded[id] = (self.agent.generation, mark)
+        self._keep_config(id, answer)
+        chosen = json.loads(self._require(id)["settings"])
+        for option in sorted(chosen, key=lambda name: ORDER.index(name) if name in ORDER else len(ORDER)):
+            config = json.loads(self._require(id)["config"])
+            if _values(config).get(option) == chosen[option] or chosen[option] not in _choices(config, option):
+                continue
+            try:
+                await self._set_option(id, option, chosen[option])
+            except (RpcError, TimeoutError) as exc:
+                log.warning("could not set %s of session %s: %s", option, id, exc or "timeout")
 
     async def picture(self, id: str, *, path: str | None = None, blob: str | None = None, height: int | None = None) -> dict:
         """One of the session's own pictures, or a file, if it is where the agent may work or we are told to show from."""
@@ -381,14 +405,14 @@ class Hub:
             if not self._is_loaded(id):
                 mark = self._mark(id)
                 answer = await self.agent.request("session/resume", self._params(session), timeout=120)
-                self._loaded[id] = (self.agent.generation, mark)
-                self._keep_config(id, answer)
+                await self._has_opened(id, mark, answer)
 
     async def _import(self, id: str) -> None:
         """Gets the session's history from the agent, in place of what we have."""
         session = self._require(id)
         self._require_allowed(session["cwd"])
         mark = self._mark(id)
+        ours = False
         self._importing[id] = []
         try:
             # An agent process that has had it once does not look again, and one that has it now would be outdated soon.
@@ -396,7 +420,7 @@ class Hub:
                 answer = await self._ask_new_agent("session/load", self._params(session))
             else:
                 answer = await self.agent.request("session/load", self._params(session), timeout=300)  # replays every update
-                self._loaded[id] = (self.agent.generation, mark)
+                ours = True
             known = [json.loads(event["data"]) for event in self.store.events(id, 0, -1)]
             self.store.replace_events(id, pictures.carry_over(known, self._importing[id]))
         except TimeoutError:
@@ -404,7 +428,10 @@ class Hub:
         finally:
             del self._importing[id]
         self.store.update_session(id, imported=1, mark=mark)
-        self._keep_config(id, answer)
+        if ours:
+            await self._has_opened(id, mark, answer)
+        elif not json.loads(self._require(id)["settings"]):  # or it would seem to have another agent's
+            self._keep_config(id, answer)
         self._wake(id)
         self._changed(id)  # what was told meanwhile lacked things
 
@@ -440,8 +467,8 @@ class Hub:
             case "config_option_update":
                 self._keep_config(id, update)
                 self._changed(id)
-            case "available_commands_update":
-                pass  # long, repeated on every load, and no client shows them yet
+            case "available_commands_update" | "current_mode_update":
+                pass  # the first is long, and no client shows it yet; the second is among the options too
             case _ if id in self._importing:
                 self._importing[id].append(self._slim(id, update))
             case _ if session["imported"]:
@@ -505,6 +532,15 @@ class Hub:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         task.add_done_callback(lambda done: done.cancelled() or done.exception())  # reported to the caller, if still there
+
+
+def _values(config: dict) -> dict[str, str]:
+    """What is set, by option id."""
+    return {option["id"]: option.get("currentValue") for option in config.get("configOptions") or []}
+
+
+def _choices(config: dict, id: str) -> list[str]:
+    return [choice["value"] for option in config.get("configOptions") or [] if option["id"] == id for choice in option.get("options", [])]
 
 
 def _model(config: dict) -> tuple[str | None, str | None, str | None]:

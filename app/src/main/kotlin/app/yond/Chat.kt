@@ -9,6 +9,7 @@ import app.yond.core.Limit
 import app.yond.core.Permission
 import app.yond.core.Picture
 import app.yond.core.RpcException
+import app.yond.core.Setting
 import app.yond.core.Step
 import app.yond.core.Update
 import java.util.UUID
@@ -94,6 +95,14 @@ class Chat internal constructor(
     var error: String? = null
         private set
 
+    /** What [loadSettings] got. */
+    var settings: List<Setting>? = null
+        private set
+
+    /** Whether a [choose] is under way. */
+    var choosing = false
+        private set
+
     /** What goes with the next message. */
     var attached: List<Attached> = emptyList()
         private set
@@ -117,6 +126,7 @@ class Chat internal constructor(
     private var live: Live? = null
     private var answered: String? = null
     private var users = 0
+    private var isNew = false // we have started it
 
     init {
         scope.launch {
@@ -140,9 +150,11 @@ class Chat internal constructor(
 
     internal fun retain() { users++ }
 
-    /** What is on its way is still delivered. */
-    fun release() {
+    /** What is on its way is still delivered. If the user is [done] and has said nothing, there is nothing to keep. */
+    fun release(done: Boolean = false) {
         users--
+        val id = id
+        if (done && users <= 0 && isNew && id != null && rows.isEmpty() && outgoing.isEmpty()) backend.discard(id)
         closeIfDone()
     }
 
@@ -183,6 +195,35 @@ class Chat internal constructor(
         answered = question.requestId
         act { it.answer(id!!, question.requestId, option.id) }
         listener?.onStatus()
+    }
+
+    /** A conversation has settings once it exists, so a new one is started. */
+    fun loadSettings() {
+        val live = live ?: return fail("Not connected.")
+        act {
+            settings = it.settings(start(live))
+            listener?.onStatus()
+        }
+    }
+
+    fun choose(setting: String, value: String) {
+        val live = live ?: return fail("Not connected.")
+        error = null
+        choosing = true
+        listener?.onStatus()
+        live.scope.launch {
+            try {
+                settings = live.client.set(start(live), setting, value)
+                limitsWanted.trySend(Unit) // other models have others
+            } catch (e: RpcException) {
+                error = e.message
+            } catch (_: ConnectionException) {
+                error = "Not connected."
+            } finally {
+                choosing = false
+                listener?.onStatus()
+            }
+        }
     }
 
     /** Gets what has been said in the terminal. */
@@ -306,14 +347,7 @@ class Chat internal constructor(
 
     private suspend fun deliver(client: Client, live: CoroutineScope, message: Outgoing) {
         try {
-            val id = creating.withLock {
-                id ?: client.newSession(cwd).id.also {
-                    id = it
-                    backend.started(this, it)
-                    live.launch { follow(client, it) }
-                    limitsWanted.trySend(Unit)
-                }
-            }
+            val id = start(Live(client, live))
             withContext(Dispatchers.Default) { client.send(id, message.text, message.id, message.attached.map { it.data }) } // returns when the agent is done
             withTimeoutOrNull(ARRIVAL_MS) { message.arrival.await() } // or it would be gone from the screen until then
         } catch (e: RpcException) {
@@ -326,6 +360,17 @@ class Chat internal constructor(
         outgoing.remove(message)
         show()
         closeIfDone()
+    }
+
+    /** Makes sure that the conversation exists, and returns its id. */
+    private suspend fun start(live: Live): String = creating.withLock {
+        id ?: live.client.newSession(cwd).id.also {
+            id = it
+            isNew = true
+            backend.started(this, it)
+            live.scope.launch { follow(live.client, it) }
+            limitsWanted.trySend(Unit)
+        }
     }
 
     private fun show() {

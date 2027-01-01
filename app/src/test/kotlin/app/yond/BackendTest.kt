@@ -147,6 +147,38 @@ class BackendTest {
         }
     }
 
+    @Test fun settings() {
+        daemon.start()
+        app(pair = true) { backend ->
+            backend.setWanted(true)
+            fun Chat.now() = settings?.associate { it.id to it.value }
+            val chat = backend.chat(null, path)
+            chat.loadSettings()
+            until("the connection") { chat.error != null || chat.settings != null }
+            if (chat.settings == null) { // it had yet to come
+                until("the connection") { backend.state.value is Client.State.Connected }
+                chat.loadSettings()
+            }
+            until("the settings") { chat.now() == mapOf("model" to "gemini-4-neon", "thought_level" to "high", "mode" to "accept-edits") }
+            chat.choose("model", "claude")
+            assertTrue(chat.choosing)
+            until("the change") { chat.now() == mapOf("model" to "claude", "thought_level" to "low", "mode" to "accept-edits") && !chat.choosing }
+            until("the model") { chat.model == "Claude · Low" }
+            chat.choose("thought_level", "high")
+            until("an error") { chat.error == "No such choice" && !chat.choosing }
+            chat.send("hello")
+            until("the answer") { chat.texts() == listOf("> hello", "you said hello") && !chat.running }
+            chat.release(done = true)
+
+            val unused = backend.chat(null, path)
+            delay(50) // until it is connected
+            unused.loadSettings()
+            until("another") { unused.settings != null && backend.sessions.value.orEmpty().size == 2 }
+            unused.release(done = true)
+            until("it to go") { backend.sessions.value.orEmpty().map { it.id } == listOf(chat.id) }
+        }
+    }
+
     @Test fun questions() {
         daemon.start()
         app(pair = true) { backend ->

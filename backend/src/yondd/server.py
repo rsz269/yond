@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
 from . import rpc
-from .hub import FORWARDED, Hub, spawn
+from .hub import Hub, spawn
 from .rpc import RpcError
 from .store import Store
 
@@ -119,8 +119,10 @@ class Client:
             case "_yond/permission/answer":
                 hub.answer_permission(params["sessionId"], params["requestId"], params["optionId"])
                 return {}
-            case _ if method in FORWARDED:
-                return await hub.forward(method, params)
+            case "_yond/session/options":
+                return await hub.options(params["sessionId"])
+            case "session/set_config_option":
+                return await hub.set_option(params["sessionId"], params["configId"], params["value"])
         raise RpcError(rpc.METHOD_NOT_FOUND, f"No such method: {method}")
 
     async def _subscribe(self, id: str, after: int) -> dict:

@@ -244,6 +244,28 @@ class Client(
         }
     }
 
+    /** What the conversation is set to. */
+    suspend fun settings(id: String): List<Setting> {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        return settings(socket.call("_yond/session/options", params(id)))
+    }
+
+    /** Changes a setting, and returns what all are then: others may have to change with it. */
+    suspend fun set(id: String, setting: String, value: String): List<Setting> {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        return settings(
+            socket.call("session/set_config_option", params(id) {
+                put("configId", setting)
+                put("value", value)
+            }),
+        )
+    }
+
+    private fun settings(answer: JsonObject) = answer.list("configOptions").orEmpty().mapNotNull { option ->
+        val choices = option.list("options").orEmpty().mapNotNull { choice -> choice.text("value")?.let { Setting.Choice(it, choice.text("name") ?: it) } }
+        option.text("id")?.let { Setting(it, option.text("currentValue"), choices) }
+    }
+
     /** Has the daemon look whether the conversation has gone on in a terminal. Followers are told. */
     suspend fun refresh(id: String) {
         val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)

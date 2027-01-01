@@ -37,10 +37,23 @@ def say(session, text, record=True):
     update(session, sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
 
 
+chosen = {}  # session -> option -> value; like agy, we forget it when we exit
 OPTIONS = [
-    {"id": "model", "category": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}]},
-    {"id": "thought_level", "category": "thought_level", "currentValue": "high", "options": [{"value": "high", "name": "High"}]},
+    {"id": "model", "category": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}, {"value": "claude", "name": "Claude"}]},
+    {"id": "thought_level", "category": "thought_level", "currentValue": "high", "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
+    {"id": "mode", "category": "mode", "currentValue": "default",
+     "options": [{"value": "default", "name": "Default"}, {"value": "accept-edits", "name": "Accept edits"}]},
 ]
+
+
+def options(session):
+    """Claude has only the low level here."""
+    found = [option | {"currentValue": chosen.get(session, {}).get(option["id"], option["currentValue"])} for option in OPTIONS]
+    if found[0]["currentValue"] == "claude":
+        found[1] = found[1] | {"currentValue": "low", "options": found[1]["options"][:1]}
+    return found
+
+
 USAGE = """### Session
 - Context: 0 / 1048576 tokens (0%)
 
@@ -139,7 +152,7 @@ for line in sys.stdin:
         state["sessions"][session] = {"cwd": params["cwd"], "title": None, "history": []}
         save()
         loaded.add(session)
-        send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}, "configOptions": OPTIONS})
+        send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}, "configOptions": options(session)})
         update(session, sessionUpdate="available_commands_update", availableCommands=[])
     elif session not in state["sessions"] or (method == "session/prompt" and session not in loaded):
         if id is not None:
@@ -151,7 +164,7 @@ for line in sys.stdin:
                 update(session, sessionUpdate=kind, content={"type": "text", "text": text})
             update(session, sessionUpdate="session_info_update", title=state["sessions"][session]["title"])
             time.sleep(0.1)
-        send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}, "configOptions": OPTIONS})
+        send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}, "configOptions": options(session)})
     elif method == "session/prompt" and params["prompt"][0].get("text") == "/usage":
         state["usages"] = state.get("usages", 0) + 1
         save()
@@ -161,6 +174,14 @@ for line in sys.stdin:
         state["sessions"][session]["title"] = "A title"
         update(session, sessionUpdate="session_info_update", title="A title")
         threading.Thread(target=turn, args=(id, session, described(params["prompt"])), daemon=True).start()
+    elif method == "session/set_config_option":
+        choices = [choice["value"] for option in options(session) if option["id"] == params["configId"] for choice in option["options"]]
+        if params["value"] not in choices:
+            send(id=id, error={"code": -32602, "message": "No such choice"})
+            continue
+        chosen.setdefault(session, {})[params["configId"]] = params["value"]
+        update(session, sessionUpdate="current_mode_update", currentModeId="default")
+        send(id=id, result={"configOptions": options(session)})
     elif method == "session/cancel":
         cancelled.set()
     else:
