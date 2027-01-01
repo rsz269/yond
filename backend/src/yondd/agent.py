@@ -17,7 +17,7 @@ log = logging.getLogger("yondd.agent")
 INITIALIZE = {
     "protocolVersion": 1,
     # The agent works on this machine, so it can read files and run commands by itself.
-    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"compaction": {}}},
     "clientInfo": {"name": "yondd", "version": "0.1.0"},
 }
 PING = ("session/list", {"cwd": "/nonexistent"})  # the cheapest question there is: which sessions are in a folder that is not

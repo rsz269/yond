@@ -64,6 +64,52 @@ def what_follows(known: list[dict], end: list[dict]) -> list[dict] | None:
     return None
 
 
+class _Compactions:
+    """Turns ACP compaction updates into collapsible tool calls that every client already understands."""
+
+    def __init__(self):
+        self._state: dict[str, dict] = {}
+
+    def apply(self, update: dict) -> dict | None:
+        kind = update.get("sessionUpdate")
+        cid = update.get("compactionId")
+        if not isinstance(cid, str) or not cid:
+            return None
+        state = self._state.setdefault(cid, {"opened": False, "done": False, "chunks": []})
+        if kind == "compaction_summary_chunk":
+            text = (update.get("content") or {}).get("text")
+            if isinstance(text, str):
+                state["chunks"].append(text)
+            return None
+        status = update.get("status")
+        parts = [block["text"] for block in (update.get("summary") or []) if isinstance(block, dict) and isinstance(block.get("text"), str)]
+        summary = "\n".join(parts).strip() or "".join(state["chunks"]).strip()
+        error = update.get("error") if isinstance(update.get("error"), str) else ""
+        if status == "in_progress":
+            if state["opened"] or state["done"]:
+                return None
+            state["opened"] = True
+            return {"sessionUpdate": "tool_call", "toolCallId": cid, "title": "Compacting conversation", "kind": "think", "status": "in_progress"}
+        if status not in ("completed", "failed", "cancelled"):
+            return None
+        if state["done"] and not summary and not error:
+            return None
+        event = "tool_call_update" if state["opened"] else "tool_call"
+        state["opened"] = state["done"] = True
+        state["chunks"].clear()
+        titles = {"completed": "Compacted conversation", "failed": "Compaction failed", "cancelled": "Compaction cancelled"}
+        call: dict = {
+            "sessionUpdate": event,
+            "toolCallId": cid,
+            "title": titles[status],
+            "kind": "think",
+            "status": "completed" if status == "completed" else "failed",
+        }
+        if output := (error or summary) if status == "failed" else summary:
+            call["content"] = [{"type": "content", "content": {"type": "text", "text": output}}]
+        return call
+
+
 class _Import:
     """What has come of a session's history so far."""
 
@@ -71,6 +117,7 @@ class _Import:
         self.updates: list[dict] = []
         self.blobs: deque[tuple[str, bytes]] = deque()
         self.size = 0
+        self.compactions = _Compactions()
 
     def keep(self, id: str, data: bytes) -> None:
         self.blobs.append((id, data))
@@ -127,6 +174,7 @@ class Hub:
         self.listeners: set[Callable[[str | None], None]] = set()  # called with a session id, or None for the agent
         self._loaded: dict[str, tuple[int, str | None]] = {}  # session id -> the agent generation that has it, and as of which mark
         self._importing: dict[str, _Import] = {}  # by session id
+        self._compactions: defaultdict[str, _Compactions] = defaultdict(_Compactions)  # live compactions, by session id
         self._versions: dict[str, object] = {}  # of the agents' lists of sessions, as we last got them
         self._syncing: dict[str, asyncio.Task] = {}  # by agent
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -147,6 +195,7 @@ class Hub:
         self._claude_limits: list[dict] = json.loads(store.get_meta("claude_limits") or "[]")
         self._decoders = asyncio.Semaphore(2)  # large pictures take much memory
         self._compact_stored()
+        self._migrate_compactions()
         going_on = self._take_over(before) if before else []
         # Turns that were running when the daemon last stopped.
         for session in store.sessions():
@@ -579,6 +628,7 @@ class Hub:
         session = self._require(id)
         was_loaded = self._is_loaded(id)
         self.store.delete_session(id)
+        self._compactions.pop(id, None)
         if self.machines:
             self.machines.forget(id)
         if was_loaded:
@@ -639,6 +689,19 @@ class Hub:
                 self.store.replace_events(session["id"], [update for update in smaller if update.get("sessionUpdate") != "_yond/history_replaced"])
         self.store.set_meta("compact", "1")
         self.store.db.execute("VACUUM")
+
+    def _migrate_compactions(self) -> None:
+        """Once, for Claude summaries stored as user messages before we asked for compaction updates."""
+        if self.store.get_meta("compactions"):
+            return
+        for session in self.store.sessions():
+            if session["agent"] != "claude":
+                continue
+            updates = [json.loads(event["data"]) for event in self.store.events(session["id"], 0, -1)]
+            fixed = [claude.compaction_from_user_message(update) or update for update in updates]
+            if fixed != updates:
+                self.store.replace_events(session["id"], [update for update in fixed if update.get("sessionUpdate") != "_yond/history_replaced"])
+        self.store.set_meta("compactions", "1")
 
     def _keep_mark(self, id: str) -> None:
         """After a turn of ours: what the agent has now is what we have. Unless a terminal may have had a hand in it."""
@@ -712,6 +775,7 @@ class Hub:
             raise AgentUnavailable("The agent took too long to load the conversation.") from None
         finally:
             del self._importing[id]
+            self._compactions.pop(id, None)
             self._changed(id)
         self.store.update_session(id, imported=1, mark=mark)
         if ours:
@@ -809,6 +873,14 @@ class Hub:
         session = self.store.session(id)
         if not session:
             return
+        kind = update.get("sessionUpdate")
+        if kind in ("compaction_update", "compaction_summary_chunk"):
+            tracker = self._importing[id].compactions if id in self._importing else self._compactions[id]
+            if not (update := tracker.apply(update)):
+                return
+        elif kind == "user_message_chunk" and session["agent"] == "claude":
+            if converted := claude.compaction_from_user_message(update):
+                update = converted
         match update.get("sessionUpdate"):
             case "session_info_update":
                 if update.get("title"):

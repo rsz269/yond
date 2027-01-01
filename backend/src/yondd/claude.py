@@ -6,6 +6,7 @@ terminals, but not its login: Claude Code renews that under locks that do not re
 at once, both could end up logged out. So ours has a login of its own; see `yondd login`.
 """
 
+import hashlib
 import json
 import mmap
 import os
@@ -21,6 +22,19 @@ MAX_HEAD = 4 * 1024 * 1024
 MAX_LINE_HEAD = 4096
 END_PROMPTS = 2  # from how many before on
 CWD = re.compile(rb'"cwd":("(?:[^"\\]|\\.)*")')
+_COMPACT_HEAD = re.compile(r"^\s*This session is being continued from a previous conversation", re.IGNORECASE)
+_COMPACT_PREAMBLES = (
+    re.compile(
+        r"^\s*This session is being continued from a previous conversation that ran out of context\. "
+        r"The summary below covers the earlier portion of the conversation\.\r?\n\s*"
+        r"(?:<system-reminder>[\s\S]*?</system-reminder>\s*)?(?:Summary:[ \t]*\r?\n)?"
+    ),
+    re.compile(r"^\s*This session is being continued from a previous conversation[^\n]*\n(?:[\s\S]*?\n)?Summary:[ \t]*\r?\n"),
+)
+_COMPACT_TRAILERS = (
+    re.compile(r"\n+If you need specific details from before compaction[\s\S]*$"),
+    re.compile(r"\n+(?:Please )?[Cc]ontinue the conversation from where it left (?:it )?off[\s\S]*$"),
+)
 
 
 def folder() -> Path:
@@ -85,8 +99,37 @@ def write_end(id: str, mark: str, home: Path, projects: Path | None = None) -> t
 def _is_prompt(line: bytes) -> bool:
     """Whether the user has said this, as far as its beginning tells."""
     return b'"type":"user"' in line and not any(
-        each in line for each in (b'"tool_result"', b'"isSidechain":true', b'"isMeta":true', b'"isCompactSummary":true')
+        each in line
+        for each in (
+            b'"tool_result"',
+            b'"isSidechain":true',
+            b'"isMeta":true',
+            b'"isCompactSummary":true',
+            b"This session is being continued from a previous conversation",
+        )
     )
+
+
+def compaction_from_user_message(update: dict) -> dict | None:
+    """Turns a persisted Claude compaction summary (which looks like a user message) into a collapsed tool call."""
+    if update.get("sessionUpdate") != "user_message_chunk":
+        return None
+    text = (update.get("content") or {}).get("text")
+    if not isinstance(text, str) or not _COMPACT_HEAD.match(text):
+        return None
+    summary = ""
+    for pattern in _COMPACT_PREAMBLES:
+        if found := pattern.match(text):
+            summary = text[found.end() :]
+            for trailer in _COMPACT_TRAILERS:
+                summary = trailer.sub("", summary)
+            summary = summary.strip()
+            break
+    cid = update.get("messageId") or f"compact-{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+    call: dict = {"sessionUpdate": "tool_call", "toolCallId": cid, "title": "Compacted conversation", "kind": "think", "status": "completed"}
+    if summary:
+        call["content"] = [{"type": "content", "content": {"type": "text", "text": summary}}]
+    return call
 
 
 def hidden_projects(sandbox: Sandbox, projects: Path | None = None) -> list[Path]:

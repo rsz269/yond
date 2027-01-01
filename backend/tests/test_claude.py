@@ -9,7 +9,8 @@ from conftest import FAKE_AGENT
 
 from yondd import claude
 from yondd.agents import Profile
-from yondd.hub import Hub, what_follows, without_repeats
+from yondd.hub import Hub, _Compactions, what_follows, without_repeats
+from yondd.store import Store
 
 LINE = {"type": "user", "uuid": "u1"}
 
@@ -151,7 +152,14 @@ def test_the_end_of_a_file(tmp_path):
         return json.dumps({"parentUuid": "x", "type": "user", "message": {"content": "hi"}, "cwd": "/first", "uuid": uuid} | more, separators=(",", ":")) + "\n"
 
     result = {"message": {"content": [{"type": "tool_result", "content": "x" * 9000}]}}
-    lines = [line("1"), line("2"), line("3", type="assistant"), line("4"), line("5", **result), line("6", isMeta=True), line("7", cwd="/later"), line("8", **result)]
+    compact = {
+        "message": {"content": "This session is being continued from a previous conversation that ran out of context.\n\n" + "y" * 5000},
+        "isCompactSummary": True,
+    }
+    lines = [
+        line("1"), line("2"), line("3", type="assistant"), line("4"), line("5", **result), line("6", isMeta=True),
+        line("6b", **compact), line("7", cwd="/later"), line("8", **result),
+    ]  # fmt: skip
     file = tmp_path / "projects/p/abc.jsonl"
     file.parent.mkdir(parents=True)
     file.write_text("".join(lines))
@@ -160,8 +168,8 @@ def test_the_end_of_a_file(tmp_path):
         found = claude.write_end("abc", mark, tmp_path / "home", tmp_path / "projects")
         return found and ("".join(lines).index(found[0].read_text()) == len("".join(lines[: lines.index(line("2"))])), found[1], len(found[0].read_text().splitlines()))
 
-    assert end("8") == (False, "/first", 5)  # from 4 on
-    assert end("5") == (True, "/first", 7)
+    assert end("8") == (False, "/first", 6)  # from 4 on; the long compaction line did not count as a user prompt
+    assert end("5") == (True, "/first", 8)
     assert end("3") is None  # that would be all of it
     assert end("nonsense") is None and claude.write_end("other", "8", tmp_path / "home", tmp_path / "projects") is None
 
@@ -248,3 +256,119 @@ def test_fingerprint(tmp_path):
         opened.write('{"type":"assistant","uuid":"half')
     assert claude.fingerprint("a-1", tmp_path) == "u1"
     assert claude.fingerprint("../a", tmp_path) is None and claude.fingerprint("b", tmp_path) is None
+
+
+COMPACT_TEXT = (
+    "This session is being continued from a previous conversation that ran out of context. "
+    "The summary below covers the earlier portion of the conversation.\n\n\n"
+    "Summary:\n## 1. Primary Request\nFix the hair shader.\n\n"
+    "If you need specific details from before compaction, read the full transcript at: /tmp/x.jsonl\n\n"
+    "Continue the conversation from where it left off."
+)
+
+
+def test_compaction_updates():
+    tracker = _Compactions()
+    assert tracker.apply({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"}) == {
+        "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Compacting conversation", "kind": "think", "status": "in_progress",
+    }  # fmt: skip
+    assert tracker.apply({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"}) is None
+    assert tracker.apply({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": "Part 1. "}}) is None
+    assert tracker.apply({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": "Part 2."}}) is None
+    assert tracker.apply({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"}) == {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "c1",
+        "title": "Compacted conversation",
+        "kind": "think",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Part 1. Part 2."}}],
+    }
+    # Duplicate terminal boundary without new text is ignored.
+    assert tracker.apply({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"}) is None
+
+    # Replayed compaction (no prior in_progress) is emitted as a full tool_call.
+    assert tracker.apply(
+        {"sessionUpdate": "compaction_update", "compactionId": "r1", "status": "completed", "summary": [{"type": "text", "text": "Short summary"}]}
+    ) == {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "r1",
+        "title": "Compacted conversation",
+        "kind": "think",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Short summary"}}],
+    }
+
+    assert tracker.apply({"sessionUpdate": "compaction_update", "compactionId": "f1", "status": "failed", "error": "Too short"}) == {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "f1",
+        "title": "Compaction failed",
+        "kind": "think",
+        "status": "failed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Too short"}}],
+    }
+    assert tracker.apply({"sessionUpdate": "compaction_update", "compactionId": "x1", "status": "cancelled"}) == {
+        "sessionUpdate": "tool_call", "toolCallId": "x1", "title": "Compaction cancelled", "kind": "think", "status": "failed",
+    }  # fmt: skip
+
+
+def test_compaction_from_user_message():
+    msg = {"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": COMPACT_TEXT}}
+    assert claude.compaction_from_user_message(msg) == {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "m1",
+        "title": "Compacted conversation",
+        "kind": "think",
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "## 1. Primary Request\nFix the hair shader."}}],
+    }
+    # Without messageId: deterministic id.
+    no_id = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": COMPACT_TEXT}}
+    first, second = claude.compaction_from_user_message(no_id), claude.compaction_from_user_message(no_id)
+    assert first == second and first["toolCallId"].startswith("compact-")
+
+    # Unrecognized framing still collapses without leaking model-facing instructions.
+    raw_odd = "This session is being continued from a previous conversation. Raw instructions."
+    odd = {"sessionUpdate": "user_message_chunk", "messageId": "m2", "content": {"type": "text", "text": raw_odd}}
+    assert claude.compaction_from_user_message(odd) == {
+        "sessionUpdate": "tool_call", "toolCallId": "m2", "title": "Compacted conversation", "kind": "think", "status": "completed",
+    }  # fmt: skip
+
+    # Normal user messages (including quoting the preamble mid-message) stay untouched.
+    assert claude.compaction_from_user_message({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}) is None
+    quoted = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Look:\n\n" + COMPACT_TEXT}}
+    assert claude.compaction_from_user_message(quoted) is None
+    assert claude.compaction_from_user_message({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": COMPACT_TEXT}}) is None
+
+
+async def test_migrates_stored_compactions_and_handles_live_updates(daemon):
+    store = Store(daemon.path / "yondd.db")
+    store.add_session("c1", str(daemon.project), "claude", imported=True)
+    store.add_session("s1", str(daemon.project), "agy", imported=True)
+    raw = {"sessionUpdate": "user_message_chunk", "messageId": "u9", "content": {"type": "text", "text": COMPACT_TEXT}}
+    for sid in ("c1", "s1"):
+        store.append(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hello"}})
+        store.append(sid, raw)
+    store.db.close()
+
+    claude_agent = Claude(daemon.path)
+    async with daemon.running(others=[claude_agent.profile]):
+        c1_events = [json.loads(r["data"]) for r in daemon.store.events("c1", 0, -1)]
+        assert [e["sessionUpdate"] for e in c1_events] == ["_yond/history_replaced", "user_message_chunk", "tool_call"]
+        assert c1_events[-1]["title"] == "Compacted conversation"
+        assert c1_events[-1]["content"][0]["content"]["text"] == "## 1. Primary Request\nFix the hair shader."
+        # Non-Claude sessions are not rewritten.
+        s1_events = [json.loads(r["data"]) for r in daemon.store.events("s1", 0, -1)]
+        assert [e["sessionUpdate"] for e in s1_events] == ["user_message_chunk", "user_message_chunk"]
+
+        # Live compaction_update stream turns into tool_call -> tool_call_update.
+        daemon.hub._on_update("c1", {"sessionUpdate": "compaction_update", "compactionId": "live1", "status": "in_progress"})
+        chunk = {"sessionUpdate": "compaction_summary_chunk", "compactionId": "live1", "content": {"type": "text", "text": "Done."}}
+        daemon.hub._on_update("c1", chunk)
+        daemon.hub._on_update("c1", {"sessionUpdate": "compaction_update", "compactionId": "live1", "status": "completed"})
+        daemon.hub._on_update("c1", {"sessionUpdate": "compaction_update", "compactionId": "live1", "status": "completed"})
+        added = [json.loads(r["data"]) for r in daemon.store.events("c1", 0, -1)][-2:]
+        assert [(e["sessionUpdate"], e["title"], e["status"]) for e in added] == [
+            ("tool_call", "Compacting conversation", "in_progress"),
+            ("tool_call_update", "Compacted conversation", "completed"),
+        ]
+        assert added[-1]["content"][0]["content"]["text"] == "Done."
