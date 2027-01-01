@@ -249,6 +249,15 @@ class ScreensTest {
         for (text in listOf("you said hello", "answer to one", "answer to two")) assertEquals(text, 2, texts(again).split(text).size)
     }
 
+    @Test fun icon() {
+        val icon = RuntimeEnvironment.getApplication().getDrawable(R.mipmap.ic_launcher)!!
+        val bitmap = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, 432, 432)
+        icon.draw(Canvas(bitmap))
+        File("build/screens").apply { mkdirs() }.resolve("icon.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        assertEquals(0xFFDAFA00.toInt(), bitmap.getPixel(216, 216))
+    }
+
     @Test fun markdown() = showMarkdown("markdown")
 
     @Test @Config(qualifiers = "+night") fun markdownAtNight() = showMarkdown("markdown-night")

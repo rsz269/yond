@@ -1,4 +1,9 @@
-# yond
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="yond" width="280">
+  </picture>
+</h1>
 
 Talk to a coding agent on your computer from your phone or terminal.
 

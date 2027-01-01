@@ -1,13 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The symbol, 326 by 278, in the circle of 66 that every launcher shows. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:pathData="M42,42 L54,54 L42,66 M58,66 L70,66"
-        android:strokeColor="#91A7FF"
-        android:strokeWidth="6"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+    <group
+        android:scaleX="0.15"
+        android:scaleY="0.15"
+        android:translateX="29.55"
+        android:translateY="33.15">
+        <path
+            android:fillColor="#DAFA00"
+            android:pathData="M0,0H102L146,67L91,138Z M220,0H326L116,278H14Z" />
+    </group>
 </vector>
