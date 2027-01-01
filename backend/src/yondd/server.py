@@ -56,8 +56,11 @@ class Client:
                 task.cancel()
 
     async def send(self, message: dict) -> None:
+        await self._send_text(rpc.dumps(message))
+
+    async def _send_text(self, text: str) -> None:
         try:
-            await self.connection.send(rpc.dumps(message))
+            await self.connection.send(text)
         except ConnectionClosed:
             pass
 
@@ -105,7 +108,7 @@ class Client:
                 await hub.cancel(params["sessionId"])
                 return {}
             case "_yond/session/subscribe":
-                return await self._subscribe(params["sessionId"], int(params.get("after", 0)))
+                return await self._subscribe(params["sessionId"], int(params.get("after", 0)), params.get("atOnce") is True)
             case "_yond/session/refresh":
                 await hub.open(params["sessionId"])
                 return {}
@@ -132,8 +135,8 @@ class Client:
                 return await hub.set_option(params["sessionId"], params["configId"], params["value"])
         raise RpcError(rpc.METHOD_NOT_FOUND, f"No such method: {method}")
 
-    async def _subscribe(self, id: str, after: int) -> dict:
-        opened = await self.hub.open(id)
+    async def _subscribe(self, id: str, after: int, at_once: bool) -> dict:
+        opened = (self.hub.open_soon(id) if at_once else None) or await self.hub.open(id)
         if old := self.subscriptions.pop(id, None):
             old.cancel()
         # A client ahead of us has history from before the daemon lost its data, and must start over.
@@ -147,8 +150,9 @@ class Client:
         while self.hub.store.session(id):
             for event in self.hub.store.events(id, after, BATCH):
                 after = event["seq"]
-                params = {"sessionId": id, "update": json.loads(event["data"]), "_meta": {"seq": after, "ts": event["ts"]}}
-                await self.send(rpc.notification("session/update", params))
+                # Put together as text, since long sessions have many of them and `data` is JSON already.
+                params = f'{{"sessionId":{json.dumps(id)},"update":{event["data"]},"_meta":{{"seq":{after},"ts":{event["ts"]}}}}}'
+                await self._send_text(f'{{"jsonrpc":"2.0","method":"session/update","params":{params}}}')
             await self.hub.wait_for_events(id, after)
 
     def _agent_state(self) -> dict:

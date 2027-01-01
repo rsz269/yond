@@ -111,7 +111,7 @@ async def test_reading_along_and_going_on(daemon, monkeypatch):
         terminal.say(id, "two")
         terminal.open.clear()  # and now all by itself
         await phone.until(lambda p: said(p, id)[-2:] == ["two", "answer to two"])
-        assert len(phone.updates(id)) == before + 1 + len(said(phone, id))
+        assert len(phone.updates(id)) == before + 2  # only what is new
 
         pid = daemon.hub.agent._process.pid
         await phone.prompt(id, "more")

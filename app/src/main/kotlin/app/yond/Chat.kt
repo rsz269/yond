@@ -9,9 +9,11 @@ import app.yond.core.Limit
 import app.yond.core.Permission
 import app.yond.core.Picture
 import app.yond.core.RpcException
+import app.yond.core.Session
 import app.yond.core.Setting
 import app.yond.core.Step
 import app.yond.core.Update
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -68,6 +71,25 @@ class Chat internal constructor(
     /** Rows to show, and whether they are all there is. */
     val rows: List<Row> get() = transcript.rows
     var loading = id != null
+        private set
+
+    /** Whether that is since we are still reading the cache. Otherwise we wait for the daemon. */
+    var reading = id != null
+        private set
+
+    /** Whether much is coming from the daemon, which is shown once it is all there. */
+    var fetching = false
+        private set
+
+    /** How much of that has come, in percent, if we can tell. */
+    var fetched: Int? = null
+        private set
+
+    /** Whether the daemon is looking what has been said elsewhere. */
+    val updating: Boolean get() = latest?.updating == true
+
+    /** Whether there are older messages than those in [rows]. See [loadOlder]. */
+    var hasOlder = false
         private set
     val running get() = conversation.running
     val plan: List<Step> get() = if (running) conversation.plan else emptyList()
@@ -121,7 +143,12 @@ class Chat internal constructor(
     private val job = Job(parent.coroutineContext[Job])
     private val scope = parent + job
     private var conversation = Conversation(cwd)
-    private var transcript = Transcript(conversation)
+    private var transcript = Transcript(conversation, backend.showThoughts)
+    private var latest: Session? = null // as the daemon has described it last
+    private var size = FIRST_SIZE // how much of the cache we have read
+    private var behind = false // the cache has more at its end than we do
+    private var widening: Job? = null
+    private var meanwhile = ArrayList<Update>() // what has come while that runs
     private val outgoing = ArrayList<Outgoing>()
     private val creating = Mutex()
     private var live: Live? = null
@@ -235,6 +262,8 @@ class Chat internal constructor(
     /** Shows all of a tool call, or less of it again. */
     fun toggle(row: Row.Call) { transcript.toggle(row.item)?.let { listener?.onRows(it) } }
 
+    internal fun showThoughts(show: Boolean) { transcript.showThoughts(show)?.let { listener?.onRows(it) } }
+
     fun clearError() { error = null }
     fun takeReturned(): String? = returned.also { returned = null }
 
@@ -257,30 +286,64 @@ class Chat internal constructor(
         listener?.onStatus()
     }
 
+    private class Opened(val conversation: Conversation, val transcript: Transcript, val isAll: Boolean)
+
+    /** Reads the end of the cache. Put together elsewhere, since it may be long. Nobody else has it yet. */
+    private suspend fun open(id: String, size: Long): Opened = withContext(io) {
+        val end = try {
+            cache.history(id).readEnd(size)
+        } catch (_: IOException) {
+            History.End(emptyList(), emptyList(), isAll = true)
+        }
+        val conversation = Conversation(cwd, partial = !end.isAll)
+        val thoughts = backend.showThoughts
+        end.before.forEach(conversation::apply)
+        end.events.forEach(conversation::apply)
+        Opened(conversation, Transcript(conversation, thoughts).also { it.update(emptyList()) }, end.isAll)
+    }
+
+    private fun use(opened: Opened) {
+        latest?.let { opened.conversation.apply(Update.Changed(it)) }
+        opened.transcript.showThoughts(backend.showThoughts) // in case that has changed meanwhile
+        val change = opened.transcript.replace(transcript, drafts())
+        conversation = opened.conversation
+        transcript = opened.transcript
+        hasOlder = !opened.isAll
+        if (rows.isNotEmpty() || conversation.complete) loading = false
+        if (change != null) listener?.onRows(change)
+        listener?.onStatus()
+    }
+
     private suspend fun load(id: String) {
-        // Put together elsewhere, since it may be long. Nobody else has it yet.
-        val loaded = Conversation(cwd)
-        val rows = Transcript(loaded)
-        withContext(io) {
-            attempt { cache.history(id).read(loaded::apply) }
-            rows.update(emptyList())
+        use(open(id, size))
+        reading = false
+        listener?.onStatus()
+    }
+
+    /** Gets more of the conversation from the cache, if it [hasOlder]. */
+    fun loadOlder() {
+        val id = id ?: return
+        if (!hasOlder || fetching || widening?.isActive == true) return
+        meanwhile = ArrayList()
+        widening = scope.launch {
+            val more = open(id, size * 4)
+            size *= 4
+            for (update in meanwhile) if (update !is Update.Event || update.seq > more.conversation.lastSeq) more.conversation.apply(update)
+            use(more)
         }
-        conversation = loaded
-        transcript = rows
-        if (rows.rows.isNotEmpty()) {
-            loading = false
-            listener?.onRows(Change(0, 0, rows.rows.size))
-        }
-        show()
     }
 
     /** Writes what comes to the cache and then shows it, as much at once as there is. */
     private suspend fun follow(client: Client, id: String): Unit = coroutineScope {
+        if (behind) {
+            use(open(id, size))
+            behind = false
+        }
         val updates = Channel<Update>(Channel.UNLIMITED)
         val following = launch {
             while (true) {
                 try {
-                    client.follow(id, conversation.lastSeq).collect(updates::send)
+                    client.follow(id, conversation.lastSeq, atOnce = true).collect(updates::send)
                 } catch (e: RpcException) {
                     if (e.code == NOT_FOUND) return@launch deleted()
                     fail(e.message.orEmpty()) // the agent may be starting
@@ -292,14 +355,56 @@ class Chat internal constructor(
         }
         val history = cache.history(id)
         var caching = true // until something is missing in it
+        var replaced = 0L // the event since which everything is new
+        var from = conversation.lastSeq
+        var received = from
         try {
             while (true) {
                 val batch = arrayListOf(updates.receive())
                 while (batch.size < MAX_BATCH) batch += updates.tryReceive().getOrNull() ?: break
                 caching = caching && withContext(NonCancellable + io) { attempt { write(history, batch) } }
                 if (Update.Deleted in batch) return@coroutineScope deleted()
+                for (update in batch) when (update) {
+                    is Update.Changed -> latest = update.session
+                    is Update.Event -> {
+                        received = update.seq
+                        if (update.startsOver) replaced = update.seq
+                    }
+                    Update.Reset -> {
+                        replaced = 1
+                        received = 0
+                        latest = null
+                    }
+                    Update.Deleted -> Unit
+                }
+                val last = latest?.lastSeq?.takeIf { it >= replaced } // of those we know to exist
+                val startsOver = replaced > 0 && batch.any { it == Update.Reset || (it is Update.Event && it.startsOver) }
+                if (!fetching && caching && (startsOver || maxOf(last ?: 0, received) - conversation.lastSeq > MANY)) {
+                    // Showing it bit by bit would take most of the time, and nobody could read it.
+                    widening?.cancelAndJoin()
+                    from = if (replaced > 0) replaced else conversation.lastSeq
+                    fetching = true
+                }
+                if (fetching && caching && (last == null || received < last)) {
+                    fetched = last?.let { ((received - from) * 100 / maxOf(1, it - from)).toInt().coerceIn(0, 99) }
+                    listener?.onStatus()
+                    continue
+                }
                 val wasRunning = running
-                batch.forEach(conversation::apply)
+                if (fetching) {
+                    size = FIRST_SIZE
+                    val opened = open(id, size)
+                    fetching = false
+                    fetched = null
+                    replaced = 0
+                    use(opened)
+                }
+                if (!caching) hasOlder = false // the cache no longer goes on to what we have
+                for (update in batch) {
+                    if (update is Update.Event && update.seq <= conversation.lastSeq) continue // it was in the cache
+                    conversation.apply(update)
+                    if (widening?.isActive == true) meanwhile += update
+                }
                 if (wasRunning && !running) limitsWanted.trySend(Unit)
                 if (conversation.complete) {
                     if (loading) error = null
@@ -307,9 +412,14 @@ class Chat internal constructor(
                 }
                 outgoing.removeAll { message -> conversation.has(message.id).also { if (it) message.arrival.complete(Unit) } }
                 show()
+                // A question may be older than what we have read.
+                if (conversation.complete && conversation.waiting == null && (latest?.pendingPermissions ?: 0) > 0) loadOlder()
                 closeIfDone()
             }
         } finally {
+            behind = fetching
+            fetching = false
+            fetched = null
             following.cancel()
             withContext(NonCancellable + io) { attempt { history.close() } }
         }
@@ -375,9 +485,11 @@ class Chat internal constructor(
     }
 
     private fun show() {
-        transcript.update(outgoing.map { Draft(it.text, it.attached.map(Attached::picture)) })?.let { listener?.onRows(it) }
+        transcript.update(drafts())?.let { listener?.onRows(it) }
         listener?.onStatus()
     }
+
+    private fun drafts() = outgoing.map { Draft(it.text, it.attached.map(Attached::picture)) }
 
     companion object {
         const val MAX_ATTACHED = 10
@@ -386,5 +498,7 @@ class Chat internal constructor(
         private const val ARRIVAL_MS = 10_000L
         private const val LIMITS_MS = 60_000L
         private const val MAX_BATCH = 2_000
+        private const val MANY = 200 // events
+        private const val FIRST_SIZE = 500_000L // bytes
     }
 }

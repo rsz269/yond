@@ -41,6 +41,19 @@ LIST_WAIT = 3.0  # seconds; a list does not wait longer for one agent
 MAX_IMPORTED = 64 * 1024 * 1024  # bytes of pictures to keep of a session's history, the latest first
 
 
+def without_repeats(updates: list[dict]) -> list[dict]:
+    """Claude's record of a long conversation can have a part of it twice, for a while, when it has been summarized."""
+    seen, kept = {}, []
+    for update in updates:
+        if id := update.get("toolCallId") or update.get("messageId"):
+            same = seen.setdefault((update.get("sessionUpdate"), id), [])
+            if update in same:
+                continue
+            same.append(update)
+        kept.append(update)
+    return kept
+
+
 class _Import:
     """What has come of a session's history so far."""
 
@@ -210,6 +223,7 @@ class Hub:
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
                 **({"terminal": True} if id in self._terminals else {}),
+                **({"updating": True} if id in self._importing else {}),
                 **({"agent": agent} if (agent := self.name(session["agent"])) else {}),
                 **({"model": model} if model else {}),
                 **({"thinking": thinking} if thinking else {}),
@@ -280,6 +294,21 @@ class Hub:
                     raise
                 log.warning("could not bring session %s up to date: %s", id, exc or "timeout")
         return {"session": self.summary(id), **json.loads(self._require(id)["config"])}
+
+    def open_soon(self, id: str) -> dict | None:
+        """As `open`, but with what we have now: the rest follows, as events. None if we have nothing."""
+        session = self._require(id)
+        if not session["imported"]:
+            return None
+        if self._is_outdated(session):
+            self._keep(asyncio.create_task(self._open_quietly(id)))
+        return {"session": self.summary(id), **json.loads(session["config"])}
+
+    async def _open_quietly(self, id: str) -> None:
+        try:
+            await self.open(id)
+        except RpcError:  # deleted meanwhile
+            pass
 
     async def usage(self, id: str) -> list[dict]:
         """The limits that apply to the session's model. Empty if the agent does not tell."""
@@ -627,6 +656,7 @@ class Hub:
         if profile.reads and self._is_loaded(id):
             await self._close(session)
         self._importing[id] = got = _Import()
+        self._changed(id)
         try:
             # An agent process that has had it once does not look again, and one that has it now would be outdated soon.
             if profile.reads:
@@ -637,20 +667,22 @@ class Hub:
                 answer = await agent.request("session/load", self._params(session), timeout=300)  # replays every update
                 ours = True
             known = [json.loads(event["data"]) for event in self.store.events(id, 0, -1)]
-            self.store.replace_events(id, pictures.carry_over(known, got.updates))
+            updates = without_repeats(got.updates) if profile.reads else got.updates
+            self.store.replace_events(id, pictures.carry_over(known, updates))
             for blob, data in got.blobs:
                 self.store.add_blob(id, blob, data)
         except TimeoutError:
             raise AgentUnavailable("The agent took too long to load the conversation.") from None
         finally:
             del self._importing[id]
+            self._changed(id)
         self.store.update_session(id, imported=1, mark=mark)
         if ours:
             await self._has_opened(id, mark, answer)
         elif not json.loads(self._require(id)["settings"]).keys() - {ACCEPT_ALL}:  # or it would seem to have another agent's
             self._keep_config(id, answer)
         self._wake(id)
-        self._changed(id)  # what was told meanwhile lacked things
+        self._changed(id)
 
     async def _ask_new_agent(self, profile: Profile, method: str, params: dict) -> dict:
         agent = self._new_agent(profile)

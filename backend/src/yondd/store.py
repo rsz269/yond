@@ -138,9 +138,15 @@ class Store:
     def replace_events(self, session_id: str, updates: list[dict]) -> None:
         """
         Puts other events in place of what there is. The numbers go on, after an event that tells clients to drop
-        what they have, so that those who were away notice too.
+        what they have, so that those who were away notice too. If there is only more than before, that is all we add,
+        and clients need not get everything again.
         """
         last = self.last_seq(session_id)
+        known = [json.loads(event["data"]) for event in self.events(session_id, 0, -1)]
+        if known and known[0].get("sessionUpdate") == "_yond/history_replaced":
+            del known[0]
+        if known and updates[: len(known)] == known:
+            updates, last = updates[len(known) :], 0
         self.db.execute("BEGIN")
         try:
             if last:

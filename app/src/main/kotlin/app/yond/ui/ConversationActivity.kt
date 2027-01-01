@@ -42,9 +42,11 @@ import kotlinx.coroutines.withContext
 class ConversationActivity : Activity(), Chat.Listener {
     private lateinit var chat: Chat
     private lateinit var adapter: RowAdapter
-    private val working = WorkingAdapter()
+    private val older = SingleAdapter(R.layout.row_reading)
+    private val working = SingleAdapter(R.layout.row_working)
     private var settings: SettingsDialog? = null
     private lateinit var list: RecyclerView
+    private lateinit var layoutManager: LinearLayoutManager
     private lateinit var input: EditText
     private var watching: Job? = null
     private var asked: String? = null // the request whose question is shown
@@ -59,15 +61,19 @@ class ConversationActivity : Activity(), Chat.Listener {
 
         adapter = RowAdapter(chat)
         list = findViewById(R.id.list)
-        list.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true } // open at the end
+        layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true } // open at the end
+        list.layoutManager = layoutManager
         list.setHasFixedSize(true)
         list.itemAnimator = null // no cross-fade on every change while an answer comes in
-        list.adapter = ConcatAdapter(adapter, working)
+        list.adapter = ConcatAdapter(older, adapter, working)
         list.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top < oldBottom - oldTop && following) toEnd() // the keyboard, or a question
         }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) { if (dy != 0) following = !view.canScrollVertically(1) }
+            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) { // also after the rows have changed
+                if (dy != 0) following = !view.canScrollVertically(1)
+                if (chat.hasOlder && layoutManager.findFirstVisibleItemPosition() < NEAR) view.post { chat.loadOlder() }
+            }
         })
 
         input = findViewById(R.id.input)
@@ -204,8 +210,12 @@ class ConversationActivity : Activity(), Chat.Listener {
     }
 
     private fun toEnd() {
-        // Once the changes are laid out; scrolling to the last row would show its beginning.
-        list.post { list.scrollBy(0, Int.MAX_VALUE / 4) }
+        // Once the changes are laid out. Jumping to a row that is visible would show its beginning, but scrolling to one
+        // that is not would lay out everything between.
+        list.post {
+            val last = list.adapter!!.itemCount - 1
+            if (layoutManager.findLastVisibleItemPosition() < last) layoutManager.scrollToPosition(last) else list.scrollBy(0, Int.MAX_VALUE / 4)
+        }
     }
 
     override fun onStatus() {
@@ -216,8 +226,10 @@ class ConversationActivity : Activity(), Chat.Listener {
             ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else clean(cwd.trimEnd('/').substringAfterLast('/'))
         findViewById<TextView>(R.id.empty).let {
             it.visibility = if (chat.rows.isEmpty()) View.VISIBLE else View.GONE
-            it.setText(if (chat.loading) R.string.loading else R.string.conversation_empty)
+            it.text = if (!chat.loading) getString(R.string.conversation_empty) else if (chat.reading) getString(R.string.reading) else fetching()
         }
+        findViewById<TextView>(R.id.fetching).showIf(if (chat.rows.isEmpty()) null else if (chat.fetching) fetching() else if (chat.updating) getString(R.string.updating) else null)
+        older.shown = chat.hasOlder
         for (id in listOf(R.id.input, R.id.send, R.id.attach)) findViewById<View>(id).visibility = if (chat.terminal) View.GONE else View.VISIBLE
         findViewById<View>(R.id.terminal).visibility = if (chat.terminal) View.VISIBLE else View.GONE
         findViewById<View>(R.id.stop).visibility = if (chat.running) View.VISIBLE else View.GONE
@@ -225,8 +237,8 @@ class ConversationActivity : Activity(), Chat.Listener {
         findViewById<TextView>(R.id.plan).showIf(plan(chat.plan))
         chat.takeReturned()?.let { input.setText(listOf(it, input.text.toString()).filter(String::isNotBlank).joinToString("\n\n")) }
         val isWorking = chat.running && chat.question == null
-        if (working.working != isWorking) {
-            working.working = isWorking
+        if (working.shown != isWorking) {
+            working.shown = isWorking
             if (isWorking && following) toEnd()
         }
         if (wasTerminal != chat.terminal) {
@@ -239,6 +251,7 @@ class ConversationActivity : Activity(), Chat.Listener {
         showQuestion()
     }
 
+    private fun fetching() = chat.fetched?.let { getString(R.string.fetching_percent, it) } ?: getString(R.string.fetching)
     private fun contextUsed() = chat.context?.let { if (it.used == 0L) 0 else (it.used * 100.0 / it.size).roundToInt().coerceAtLeast(1) }
     private fun limit(kind: Limit.Kind) = chat.limits.find { it.kind == kind }
 
@@ -305,6 +318,7 @@ class ConversationActivity : Activity(), Chat.Listener {
 
     companion object {
         private const val CHOOSE_PICTURES = 1
+        private const val NEAR = 40 // rows from the first, when it is time to read more
         private const val MENU_SETTINGS = 1
         private const val EXTRA_ID = "id"
         private const val EXTRA_TITLE = "title"

@@ -97,6 +97,110 @@ class BackendTest {
         }
     }
 
+    /** What the listener is told has to add up to what there is. */
+    private class Screen(private val chat: Chat) : Chat.Listener {
+        val sizes = ArrayList<Int>()
+        val states = ArrayList<String>()
+        val changes = ArrayList<Change>()
+        override fun onRows(change: Change) {
+            changes += change
+            sizes += (sizes.lastOrNull() ?: 0) - change.removed + change.inserted
+            assertEquals(chat.rows.size, sizes.last())
+        }
+        override fun onStatus() {
+            val state = if (chat.reading) "reading" else if (chat.fetching) "fetching" + if (chat.fetched != null) " %" else "" else if (chat.loading) "waiting" else "there"
+            if (states.lastOrNull() != state) states += state
+        }
+    }
+
+    @Test fun aLongConversation() {
+        daemon.start()
+        var id = ""
+        app(pair = true) { backend ->
+            backend.setWanted(true)
+            val chat = backend.chat(null, path)
+            chat.send("hello")
+            until("an answer") { chat.texts().lastOrNull() == "you said hello" && !chat.running }
+            id = chat.id!!
+            chat.release()
+        }
+        daemon.fill(id, 1500)
+        app { backend -> // it has the old beginning in its cache, and much is new
+            val chat = backend.chat(id, path)
+            val screen = Screen(chat).also { chat.listener = it }
+            until("the old") { chat.texts().lastOrNull() == "you said hello" }
+            backend.setWanted(true)
+            until("the new") { chat.texts().lastOrNull() == "answer 1499" }
+            assertEquals(2, screen.sizes.filter { it > 0 }.distinct().size) // nothing between
+            assertTrue("${screen.states}", "fetching %" in screen.states && !chat.fetching && !chat.loading)
+            assertTrue("${chat.rows.size}", chat.hasOlder && chat.rows.size < 1500)
+            chat.release()
+        }
+        daemon.stop()
+        app { backend -> // without a connection
+            val chat = backend.chat(id, path)
+            val screen = Screen(chat).also { chat.listener = it }
+            assertTrue(chat.loading && chat.reading)
+            until("the end") { !chat.loading }
+            assertEquals(listOf("reading", "there"), screen.states.distinct())
+            val call = chat.rows.last { it is Row.Call } as Row.Call
+            chat.toggle(call)
+            while (chat.hasOlder) {
+                val before = chat.rows.size
+                screen.changes.clear()
+                chat.loadOlder()
+                chat.loadOlder() // once is enough
+                until("more") { chat.rows.size > before }
+                assertEquals(listOf(Change(0, 0, chat.rows.size - before)), screen.changes) // so that what is visible stays
+            }
+            assertEquals((0 until 1500).flatMap { listOf("> question $it", "* run a$it", "* run b$it", "answer $it") }, chat.texts())
+            assertEquals(listOf("run b1499"), chat.rows.filter { it is Row.Call && it.lines.isNotEmpty() }.map { (it as Row.Call).title })
+            chat.release()
+        }
+        daemon.sayInTerminal(id, "more") // the agent's own history is short, so this replaces all
+        daemon.start()
+        app { backend ->
+            backend.setWanted(true)
+            val chat = backend.chat(id, path)
+            Screen(chat).also { chat.listener = it }
+            until("what was replaced") { chat.texts().lastOrNull() == "answer to more" }
+            assertFalse(chat.hasOlder || chat.fetching)
+            assertEquals("> hello", chat.texts().first())
+            chat.release()
+        }
+    }
+
+    /** The connection goes in the middle, and the next one goes on from there. */
+    @Test fun fetchingInPieces() {
+        daemon.start()
+        var id = ""
+        app(pair = true) { backend ->
+            backend.setWanted(true)
+            val chat = backend.chat(null, path)
+            chat.send("hello")
+            until("an answer") { chat.texts().lastOrNull() == "you said hello" && !chat.running }
+            id = chat.id!!
+            daemon.fill(id, 3000)
+            chat.release()
+        }
+        app { backend ->
+            backend.setWanted(true)
+            val chat = backend.chat(id, path)
+            until("some") { chat.fetching }
+            backend.setWanted(false)
+            until("no connection") { !chat.fetching }
+            backend.setWanted(true)
+            until("all") { chat.texts().lastOrNull() == "answer 2999" && !chat.fetching }
+            while (chat.hasOlder) {
+                val before = chat.rows.size
+                chat.loadOlder()
+                until("more") { chat.rows.size > before }
+            }
+            assertEquals(12_000, chat.rows.size)
+            chat.release()
+        }
+    }
+
     @Test fun pictures() {
         fun png(color: Int) = ByteArrayOutputStream().also { ImageIO.write(BufferedImage(900, 600, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, color) }, "png", it) }.toByteArray()
         daemon.start()
@@ -192,7 +296,13 @@ class BackendTest {
             chat.answer(question, question.options[0])
             assertNull(chat.question)
             until("the end") { !chat.running && chat.texts().last() == "All done." }
-            assertEquals(listOf("> work", "Hmm.", "* cat a.txt", "- Allow: cat a.txt", "* Edit /p/a.txt +1 -1", "All done."), chat.texts())
+            val shown = listOf("> work", "* cat a.txt", "- Allow: cat a.txt", "* Edit /p/a.txt +1 -1", "All done.")
+            assertEquals(shown, chat.texts())
+            backend.showThoughts = true
+            assertEquals(shown.take(1) + "Hmm." + shown.drop(1), chat.texts())
+            assertTrue(store.showThoughts)
+            backend.showThoughts = false
+            assertEquals(shown, chat.texts())
             chat.send("wait")
             until("work") { chat.running }
             chat.stop()

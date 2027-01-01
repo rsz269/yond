@@ -2,6 +2,11 @@
 <resources>
     <string name="app_name">yond</string>
     <string name="loading">Loading…</string>
+    <string name="reading">Loading from this phone…</string>
+    <string name="reading_older">Loading older messages from this phone…</string>
+    <string name="fetching">Fetching from yondd…</string>
+    <string name="fetching_percent">Fetching from yondd… %1$d%%</string>
+    <string name="updating">yondd is looking for new messages…</string>
     <string name="sessions_title">Conversations</string>
     <string name="sessions_empty">No conversations yet</string>
     <plurals name="older">
@@ -41,6 +46,7 @@
     <string name="done">Done</string>
     <string name="setting_model">Model</string>
     <string name="setting_thinking">Thinking</string>
+    <string name="setting_thoughts">Show what the agent thinks</string>
     <string name="setting_accept">Accept edits automatically</string>
     <string name="setting_accept_all">Accept all tool calls</string>
     <string name="setting_accept_note">The agent still asks before it runs commands.</string>

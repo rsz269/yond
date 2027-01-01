@@ -40,6 +40,9 @@ val Activity.app: App get() = application as App
 /** In the app's private storage, which other apps cannot read and backups leave out. */
 private class PreferencesStore(context: Context) : ServerStore {
     private val preferences = context.getSharedPreferences("server", Context.MODE_PRIVATE)
+    override var showThoughts: Boolean
+        get() = preferences.getBoolean("thoughts", false)
+        set(value) = preferences.edit().putBoolean("thoughts", value).apply()
     override fun load() = preferences.getString("server", null)?.let(PairedServer::fromJson)
     override fun save(server: PairedServer?) = preferences.edit().putString("server", server?.toJson()).apply()
 }

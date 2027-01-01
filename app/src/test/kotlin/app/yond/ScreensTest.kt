@@ -21,6 +21,7 @@ import android.widget.RadioButton
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.yond.ui.ConversationActivity
 import app.yond.ui.PairActivity
@@ -141,7 +142,7 @@ class ScreensTest {
         tap(conversation, "Allow")
         shows(conversation, "All done.")
         until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
-        for (text in listOf("work", "Hmm.", "▸ cat a.txt", "Allow: cat a.txt", "▸ Edit /p/a.txt", "+1 -1", "Gemini Neon · High", "Context 8%")) assertTrue(text, text in texts(conversation))
+        for (text in listOf("work", "▸ cat a.txt", "Allow: cat a.txt", "▸ Edit /p/a.txt", "+1 -1", "Gemini Neon · High", "Context 8%")) assertTrue(text, text in texts(conversation))
         assertTrue("one\ntwo" !in texts(conversation) && "2 + 2" !in texts(conversation))
         shows(conversation, "Session 5%")
         shows(conversation, "Week 90%")
@@ -362,6 +363,15 @@ class ScreensTest {
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
         File("build/screens").apply { mkdirs() }.resolve("settings.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        val thoughts = dialog.findViewById<Switch>(R.id.thoughts)
+        assertTrue(!thoughts.isChecked)
+        type(conversation, "work")
+        shows(conversation, "cat a.txt")
+        assertTrue("Hmm." !in texts(conversation))
+        thoughts.performClick()
+        shows(conversation, "Hmm.")
+        tap(conversation, "Allow")
+        shows(conversation, "All done.")
         accept.performClick()
         until("the switch") { accept.isEnabled && !accept.isChecked }
         dialog.findViewById<Spinner>(R.id.model_list).setSelection(1)
@@ -393,7 +403,7 @@ class ScreensTest {
         type(conversation, "wait")
         until("the sign of work") { working() && "waiting" in texts(conversation) }
         val list = conversation.findViewById<RecyclerView>(R.id.list)
-        until("it in view") { !list.canScrollVertically(1) }
+        until("it in view") { (list.layoutManager as LinearLayoutManager).findLastCompletelyVisibleItemPosition() == list.adapter!!.itemCount - 1 }
         picture(conversation, "working")
         conversation.findViewById<View>(R.id.stop).performClick()
         shows(conversation, "Stopped.")
@@ -439,6 +449,45 @@ class ScreensTest {
         val sessions = start(SessionsActivity::class.java)
         assertTrue(sessions.findViewById<android.widget.Toolbar>(R.id.toolbar).logo != null)
         picture(sessions, "unpaired-night")
+    }
+
+    /** Of a long one only what is near is read, the screen stays where it is when more comes, and the jump to the end is short. */
+    @Test fun longConversation() {
+        daemon.start()
+        pairByLink()
+        val first = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path))
+        type(first, "hello")
+        shows(first, "you said hello")
+        val session = first.app.backend.run {
+            until("the session") { sessions.value?.firstOrNull()?.title != null }
+            sessions.value!!.first()
+        }
+        first.finish()
+        open.removeAt(open.lastIndex).pause().stop().destroy()
+        daemon.fill(session.id, 1500)
+        val conversation = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), session))
+        val list = conversation.findViewById<RecyclerView>(R.id.list)
+        var seen = ""
+        until("the end") {
+            val text = texts(conversation)
+            if ("Fetching from yondd… " in text && seen.isEmpty()) {
+                seen = text
+                picture(conversation, "fetching")
+            }
+            "answer 1499" in text
+        }
+        assertTrue(seen, "%" in seen && "answer" !in seen)
+        picture(conversation, "long")
+        assertTrue("made ${list.childCount} of ${list.adapter!!.itemCount}", list.adapter!!.itemCount < 1500)
+        val rows = list.adapter!!.itemCount
+        list.scrollToPosition(20)
+        shadowOf(Looper.getMainLooper()).idle()
+        val visible = texts(conversation).lines().filter { it.startsWith("answer ") || it.startsWith("question ") }
+        until("more") { list.adapter!!.itemCount > rows }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(visible, texts(conversation).lines().filter { it.startsWith("answer ") || it.startsWith("question ") })
+        type(conversation, "and")
+        shows(conversation, "you said and")
     }
 
     @Test fun tables() {

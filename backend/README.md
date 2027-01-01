@@ -126,7 +126,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | `session/cancel {sessionId}` | |
 | `_yond/session/options {sessionId}` | The model, thinking level and mode, with what there is to choose from: ACP's `configOptions`. Besides the agent's, `_yond/accept_all` is `on` if `yondd` allows by itself whatever the agent asks permission for, once each time. Questions with several ways to allow still go to the user |
 | `session/set_config_option {sessionId, configId, value}` | Changes one, and answers with all of them. `yondd` sets it again whenever the agent has restarted |
-| `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
+| `_yond/session/subscribe {sessionId, after?, atOnce?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1. First looks whether the conversation has gone on elsewhere, which can take seconds for a long one; with `atOnce: true`, that happens afterwards, with `_meta.updating` in the session until it is done |
 | `_yond/session/unsubscribe {sessionId}` | |
 | `_yond/session/refresh {sessionId}` | Looks whether the session has gone on in a terminal. Subscribing does so too |
 | `_yond/usage {sessionId}` | What is left of the quota for the session's model: `limits: [{kind, remaining, resetsAt}]`, with `kind` `session` or `week`, `remaining` in percent and `resetsAt` if known. Comes from `agy`'s `/usage`, which uses none of it. Claude's are as of the last time a session of its was open |

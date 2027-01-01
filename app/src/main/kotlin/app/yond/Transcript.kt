@@ -46,8 +46,8 @@ class Question(val title: String, val command: String?, val lines: List<Line>)
 /** From row [start] on, [removed] have been replaced by [inserted]. */
 data class Change(val start: Int, val removed: Int, val inserted: Int)
 
-/** Turns a conversation into rows, and again only what has changed of it. */
-class Transcript(private val conversation: Conversation) {
+/** Turns a conversation into rows, and again only what has changed of it. With or without the agent's [thoughts]. */
+class Transcript(private val conversation: Conversation, private var thoughts: Boolean = true) {
     private val list = ArrayList<Row>()
     private val starts = ArrayList<Int>() // the first row of each item
     private var end = 0 // of the items' rows; those of messages on their way follow
@@ -56,6 +56,26 @@ class Transcript(private val conversation: Conversation) {
     val rows: List<Row> get() = list
 
     fun update(outgoing: List<Draft>): Change? = rebuild(conversation.takeChanged(), outgoing.flatMap { mine(it.text, it.pictures, sending = true) })
+
+    /** Takes the place of [other], of the same conversation but from another event on. Returns what has to change on the screen. */
+    fun replace(other: Transcript, outgoing: List<Draft>): Change? {
+        val ids = other.expanded.mapNotNullTo(HashSet()) { (other.conversation.items.getOrNull(it) as? ToolCall)?.id }
+        if (ids.isNotEmpty()) conversation.items.forEachIndexed { i, item -> if (item is ToolCall && item.id in ids) expanded += i }
+        expanded.minOrNull()?.let { rebuild(it, emptyList()) }
+        update(outgoing)
+        fun look(row: Row) = if (row is Row.Call) row.copy(item = 0) else row // they are numbered from where we begin
+        val old = other.list
+        val shorter = minOf(old.size, list.size)
+        var tail = 0
+        while (tail < shorter && look(old[old.lastIndex - tail]) == look(list[list.lastIndex - tail])) tail++
+        return Change(0, old.size - tail, list.size - tail).takeIf { it.removed + it.inserted > 0 }
+    }
+
+    fun showThoughts(show: Boolean): Change? {
+        if (show == thoughts) return null
+        thoughts = show
+        return rebuild(0, list.subList(end, list.size).toList())
+    }
 
     fun toggle(item: Int): Change? {
         if (!expanded.remove(item)) expanded += item
@@ -88,6 +108,7 @@ class Transcript(private val conversation: Conversation) {
     private fun rows(index: Int): List<Row> = when (val item = conversation.items[index]) {
         is Message ->
             if (item.role == Message.Role.USER) mine(item.text, item.pictures, sending = false)
+            else if (item.role == Message.Role.THOUGHT && !thoughts) emptyList()
             else said(item)
         is ToolCall -> listOf(call(index, item)) + pictures(if (item.status == ToolCall.Status.DONE) item.pictures else emptyList())
         is Permission -> listOfNotNull(answer(item))

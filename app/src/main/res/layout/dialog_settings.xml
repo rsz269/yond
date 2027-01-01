@@ -81,6 +81,16 @@
         android:textSize="13sp"
         android:visibility="gone" />
 
+    <Switch
+        android:id="@+id/thoughts"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="@font/sans"
+        android:minHeight="48dp"
+        android:text="@string/setting_thoughts"
+        android:textColor="@color/text"
+        android:textSize="16sp" />
+
     <TextView
         android:id="@+id/settings_status"
         android:layout_width="match_parent"

@@ -32,7 +32,9 @@ class Message internal constructor(val role: Role, internal val messageId: Strin
 class ToolCall internal constructor() : Item {
     enum class Status { PENDING, RUNNING, DONE, FAILED }
 
-    internal var id = ""
+    /** The agent's, unique within the conversation. */
+    var id = ""
+        internal set
     internal var shown: List<Picture> = emptyList() // in what it has answered
 
     var title = ""
@@ -83,8 +85,11 @@ class Step(val title: String, val status: Status) {
 /** How much of what the model can keep in mind is taken, in tokens. */
 data class Context(val used: Long, val size: Long)
 
-/** A conversation as it can be shown, put together from its [updates][Update]. Not thread safe. */
-class Conversation(cwd: String? = null) {
+/**
+ * A conversation as it can be shown, put together from its [updates][Update]. If [partial], these do not begin with the
+ * first, and what belongs to something before is left out. Not thread safe.
+ */
+class Conversation(cwd: String? = null, private val partial: Boolean = false) {
     private val list = ArrayList<Item>()
     private val calls = HashMap<String, ToolCall>()
     private val messageIds = HashSet<String>()
@@ -259,6 +264,7 @@ class Conversation(cwd: String? = null) {
             return
         }
         val id = data.text("toolCallId") ?: return
+        if (partial && id !in calls && data.text("sessionUpdate") == "tool_call_update") return
         val call = calls.getOrPut(id) { ToolCall().also(list::add) }
         fill(call, data)
         touch(list.lastIndexOf(call))

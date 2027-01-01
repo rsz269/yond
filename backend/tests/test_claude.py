@@ -9,6 +9,7 @@ from conftest import FAKE_AGENT
 
 from yondd import claude
 from yondd.agents import Profile
+from yondd.hub import without_repeats
 
 LINE = {"type": "user", "uuid": "u1"}
 
@@ -118,6 +119,32 @@ async def test_its_terminals(daemon):
         await phone.call("_yond/session/refresh", sessionId="c9")
         await phone.prompt("c9", "three")
         assert claude.state()["starts"] == starts and claude.state()["reads"] == 2  # which needs no restart
+
+
+async def test_answering_at_once(daemon):
+    """Reading a long conversation takes seconds, and phones have most of it already."""
+    claude = Claude(daemon.path)
+    claude.write("c9", daemon.project, "one")
+    async with daemon.running(others=[claude.profile]), daemon.phone() as phone:
+        await phone.call("session/list")
+        first = await phone.call("_yond/session/subscribe", sessionId="c9", atOnce=True)  # nothing to answer with yet
+        assert first["session"]["_meta"]["lastSeq"] == 1
+        claude.write("c9", daemon.project, "one", "two")
+        assert (await phone.call("_yond/session/subscribe", sessionId="c9", after=1, atOnce=True))["session"]["_meta"]["lastSeq"] == 1
+        await phone.until(lambda p: texts(daemon, "c9") == ["one", "two"] and p.updates("c9")[-1]["_meta"]["seq"] == 2)
+        told = lambda p: [each["params"]["session"]["_meta"] for each in p.notes if each["method"] == "_yond/session/changed"]  # noqa: E731
+        await phone.until(lambda p: told(p)[-1]["lastSeq"] == 2 and "updating" not in told(p)[-1])
+        assert any(each.get("updating") for each in told(phone))
+
+
+def test_repeats():
+    def call(kind, id, **more):
+        return {"sessionUpdate": kind, "toolCallId": id, **more}
+
+    first = [call("tool_call", "a"), call("tool_call_update", "a", status="x"), {"sessionUpdate": "plan"}, call("tool_call", "b")]
+    assert without_repeats([*first, *first[:2], call("tool_call_update", "a", status="y"), {"sessionUpdate": "plan"}]) == [
+        *first, call("tool_call_update", "a", status="y"), {"sessionUpdate": "plan"},
+    ]  # fmt: skip
 
 
 async def test_what_it_no_longer_has(daemon):

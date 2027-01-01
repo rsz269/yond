@@ -49,6 +49,33 @@ class CacheTest {
         assertEquals(emptyList<Long>(), read("other"))
     }
 
+    @Test fun theEndIsReadAlone() {
+        fun event(seq: Long, kind: String) = Update.Event(seq, Json.parseToJsonElement("""{"sessionUpdate":"$kind","text":"é\"sessionUpdate\":\"plan\" ${"x".repeat(60)}"}""").jsonObject)
+        val kinds = listOf("usage_update", "user_message_chunk", "user_message_chunk", "agent_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "usage_update")
+        cache.history("s").run { add((1L..80L).map { event(it, kinds[((it - 1) % 8).toInt()]) }); close() }
+        val file = File(folder, "s.jsonl")
+        val length = file.length()
+        for (size in 1..length + 10) {
+            val end = cache.history("s").readEnd(size)
+            val first = end.events.first().seq
+            assertEquals((first..80L).toList(), end.events.map { it.seq })
+            assertEquals(first == 1L, end.isAll)
+            if (end.isAll) assertEquals(emptyList<Update.Event>(), end.before) else {
+                assertTrue("$size: $first", ((first - 1) % 8).toInt() in listOf(1, 4))
+                assertEquals(1, end.before.size) // how full the context was. No plan: that was only talk of one
+                assertTrue(end.before[0].seq < first && end.before[0].seq > first - 16)
+            }
+        }
+        assertEquals(length, file.length())
+        file.appendText("{\"seq\":81,")
+        assertEquals(80L, cache.history("s").readEnd(1000).events.last().seq)
+        assertEquals(length, file.length())
+        val lines = file.readLines().toMutableList().also { it[70] = "nonsense" }
+        file.writeText(lines.joinToString("") { it + "\n" })
+        assertEquals((1L..70L).toList(), cache.history("s").readEnd(3000).events.map { it.seq })
+        assertEquals((1L..70L).toList(), read("s"))
+    }
+
     @Test fun aCutOffLineIsDropped() {
         cache.history("s").run { add(listOf(event(1), event(2))); close() }
         val file = File(folder, "s.jsonl")

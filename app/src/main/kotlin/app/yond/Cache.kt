@@ -10,6 +10,7 @@ import java.security.MessageDigest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -79,22 +80,64 @@ class History(private val file: File) {
     private var output: FileOutputStream? = null
 
     /** Gives all there is to [each], in order. */
-    fun read(each: (Update.Event) -> Unit) {
-        if (!file.exists()) return
-        var good = 0 // bytes
-        var last = 0L
-        val bytes = file.readBytes()
-        while (true) {
-            var end = good
-            while (end < bytes.size && bytes[end] != NEW_LINE) end++
-            if (end == bytes.size) break // a line without an end was cut off while we wrote it
-            val event = parse(String(bytes, good, end - good, Charsets.UTF_8))?.takeIf { it.seq > last } ?: break
-            each(event)
-            last = event.seq
-            good = end + 1
+    fun read(each: (Update.Event) -> Unit) { readEnd(Long.MAX_VALUE).events.forEach(each) }
+
+    /**
+     * About the last [size] bytes, or more, so that they begin with a message or a tool call. Going through all of a
+     * long conversation would take seconds.
+     */
+    fun readEnd(size: Long): End {
+        if (!file.exists()) return End(emptyList(), emptyList(), isAll = true)
+        RandomAccessFile(file, "rw").use { input ->
+            val start = if (size >= input.length()) 0 else input.length() - size
+            val bytes = ByteArray((input.length() - start).toInt())
+            input.seek(start)
+            input.readFully(bytes)
+            val events = ArrayList<Update.Event>()
+            val places = ArrayList<Int>() // where they begin
+            var good = if (start == 0L) 0 else lineEnd(bytes, 0) + 1
+            while (true) {
+                val end = lineEnd(bytes, good)
+                if (end >= bytes.size) break // a line without an end was cut off while we wrote it
+                events += parse(String(bytes, good, end - good, Charsets.UTF_8))?.takeIf { it.seq > (events.lastOrNull()?.seq ?: 0) } ?: break
+                places += good
+                good = end + 1
+            }
+            val first = if (start == 0L) 0 else events.indices.firstOrNull { it > 0 && begins(events[it], events[it - 1]) } ?: -1
+            // Something is wrong, or it is one long answer.
+            if (start > 0 && (first < 0 || lineEnd(bytes, good) < bytes.size)) return readEnd(if (size > Long.MAX_VALUE / 4) size else size * 4)
+            // Whatever comes after is asked for again.
+            if (good < bytes.size) input.setLength(start + good)
+            return End(if (start == 0L) emptyList() else earlier(input, start + places[first]), events.subList(first, events.size), isAll = start == 0L)
         }
-        // Whatever comes after is asked for again.
-        if (good < bytes.size) RandomAccessFile(file, "rw").use { it.setLength(good.toLong()) }
+    }
+
+    /** [events], and of those [before] them the last ones that tell how things are. Unless it [isAll], there is more. */
+    class End(val before: List<Update.Event>, val events: List<Update.Event>, val isAll: Boolean)
+
+    private fun begins(event: Update.Event, previous: Update.Event): Boolean {
+        fun kind(of: Update.Event) = (of.data["sessionUpdate"] as? JsonPrimitive)?.content
+        return kind(event) == "tool_call" || (kind(event) == "user_message_chunk" && kind(previous) != "user_message_chunk")
+    }
+
+    /** The last of each of [STATES] in the last few megabytes before [end], where a line begins. */
+    private fun earlier(input: RandomAccessFile, end: Long): List<Update.Event> {
+        val bytes = ByteArray(minOf(end, EARLIER).toInt())
+        input.seek(end - bytes.size)
+        input.readFully(bytes)
+        val text = String(bytes, Charsets.ISO_8859_1) // of which only whole lines are used, as bytes
+        return STATES.mapNotNull { state ->
+            val at = text.lastIndexOf(state).takeIf { it >= 0 } ?: return@mapNotNull null
+            val from = text.lastIndexOf('\n', at) + 1
+            val to = text.indexOf('\n', at)
+            if (from == 0 && end > bytes.size) null else parse(String(bytes, from, to - from, Charsets.UTF_8))
+        }.sortedBy { it.seq }
+    }
+
+    private fun lineEnd(bytes: ByteArray, from: Int): Int {
+        var end = from
+        while (end < bytes.size && bytes[end] != NEW_LINE) end++
+        return end
     }
 
     fun add(events: List<Update.Event>) {
@@ -131,5 +174,8 @@ class History(private val file: File) {
 
     private companion object {
         const val NEW_LINE = '\n'.code.toByte()
+        const val EARLIER = 4_000_000L
+        /** In text within JSON, the quotes would be escaped. */
+        val STATES = listOf("\"sessionUpdate\":\"usage_update\"", "\"sessionUpdate\":\"plan\"")
     }
 }

@@ -151,9 +151,10 @@ class Client(
 
     /**
      * The conversation from the event after [after] on, and then as it goes on, across lost connections.
-     * No event is missing or comes twice. One follower per conversation at a time.
+     * No event is missing or comes twice. One follower per conversation at a time. With [atOnce], the daemon does not
+     * look first whether the conversation has gone on elsewhere, but tells of that later.
      */
-    fun follow(id: String, after: Long = 0): Flow<Update> = flow {
+    fun follow(id: String, after: Long = 0, atOnce: Boolean = false): Flow<Update> = flow {
         val deliveries = Channel<Delivery>(Channel.UNLIMITED) // or a slow follower would hold up everything else
         followers.update {
             check(id !in it) { "already followed" }
@@ -165,7 +166,10 @@ class Client(
             while (true) {
                 socket = socket(otherThan = socket)
                 val answer = try {
-                    socket.call("_yond/session/subscribe", params(id) { put("after", seq) })
+                    socket.call("_yond/session/subscribe", params(id) {
+                        put("after", seq)
+                        if (atOnce) put("atOnce", true)
+                    })
                 } catch (_: ConnectionException) {
                     continue
                 }

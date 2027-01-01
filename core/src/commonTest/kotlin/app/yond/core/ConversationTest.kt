@@ -57,6 +57,15 @@ class ConversationTest {
         assertEquals("a ą.png", Picture.linked(message.blocks, message)[0].name)
     }
 
+    @Test fun partial() {
+        val conversation = Conversation("/p", partial = true)
+        fun add(seq: Long, json: String) = conversation.apply(Update.Event(seq, Json.parseToJsonElement(json).jsonObject))
+        add(7, """{"sessionUpdate":"tool_call_update","toolCallId":"before","status":"completed"}""")
+        add(8, """{"sessionUpdate":"tool_call","toolCallId":"here","title":"x"}""")
+        add(9, """{"sessionUpdate":"tool_call_update","toolCallId":"here","status":"completed"}""")
+        assertEquals(listOf("x" to ToolCall.Status.DONE), conversation.items.map { (it as ToolCall).title to it.status })
+    }
+
     @Test fun startsOverInTheMiddle() {
         val conversation = Conversation("/p")
         fun add(seq: Long, json: String) = conversation.apply(Update.Event(seq, Json.parseToJsonElement(json).jsonObject))

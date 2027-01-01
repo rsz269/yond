@@ -27,8 +27,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Where the pairing is kept. */
+/** Where the pairing is kept, and what the user has chosen for the app. */
 interface ServerStore {
+    var showThoughts: Boolean
     fun load(): PairedServer?
     fun save(server: PairedServer?)
 }
@@ -49,6 +50,13 @@ class Backend(
     private val _state = MutableStateFlow<Client.State?>(null)
     private val _sessions = MutableStateFlow<List<Session>?>(null)
     private val chats = HashMap<String, Chat>()
+    /** Whether conversations also show what the agents think. */
+    @Volatile var showThoughts = store.showThoughts
+        set(value) {
+            field = value
+            store.showThoughts = value
+            for (chat in chats.values) chat.showThoughts(value)
+        }
     private var cache = _server.value?.let(::cacheOf)
     private var wanted = false
     private var stopping: Job? = null

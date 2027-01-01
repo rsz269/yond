@@ -170,9 +170,11 @@ for line in sys.stdin:
         if session in loaded:
             send(id=id, error={"code": -32600, "message": "session_already_open"})
             continue
+        said_there = json.load(open(PATH))["sessions"]  # as it is now, like the real one
+        state["sessions"][session] = said_there[session]
         state["reads"] = state.get("reads", 0) + 1
         save()
-        for kind, text in state["sessions"][session]["history"]:
+        for kind, text in said_there[session]["history"]:
             update(session, sessionUpdate=kind, content={"type": "text", "text": text})
         send(id=id, result={})
     elif method == "session/close":

@@ -80,6 +80,24 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
         check(done.waitFor() == 0)
     }
 
+    /** Puts a long history in place of a conversation's: [turns] times a question, two commands and an answer. */
+    fun fill(id: String, turns: Int) {
+        val script = """
+            import sys
+            from yondd.store import Store
+            path, id, turns = sys.argv[1:]
+            def turn(i):
+                yield {"sessionUpdate": "user_message_chunk", "messageId": f"u{i}", "content": {"type": "text", "text": f"question {i}"}}
+                for call in (f"a{i}", f"b{i}"):
+                    yield {"sessionUpdate": "tool_call", "toolCallId": call, "title": f"run {call}", "kind": "execute", "status": "pending"}
+                    yield {"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": f"output of {call}\n" + "x" * 2000}}]}
+                yield {"sessionUpdate": "agent_message_chunk", "messageId": f"m{i}", "content": {"type": "text", "text": f"answer {i}"}}
+            Store(path).replace_events(id, [update for i in range(int(turns)) for update in turn(i)])
+        """.trimIndent()
+        val done = ProcessBuilder(File(backend, ".venv/bin/python").path, "-c", script, File(home, "data/yondd.db").path, id, "$turns").inheritIO().start()
+        check(done.waitFor() == 0)
+    }
+
     fun link() = PairingLink.parse(run("pair", "--address", "127.0.0.1").inputStream.bufferedReader().readLines().first { it.startsWith("yond://") })!!
 
     override fun close() {
@@ -88,7 +106,7 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
     }
 }
 
-class MemoryStore(var server: PairedServer? = null) : ServerStore {
+class MemoryStore(var server: PairedServer? = null, override var showThoughts: Boolean = false) : ServerStore {
     override fun load() = server
     override fun save(server: PairedServer?) { this.server = server }
 }

@@ -11,10 +11,11 @@ import android.widget.Switch
 import android.widget.TextView
 import app.yond.Chat
 import app.yond.R
+import app.yond.app
 import app.yond.core.Setting
 import app.yond.core.clean
 
-/** The model of a conversation, how much it thinks, and whether it may edit without asking. A choice counts at once. */
+/** The model of a conversation, how much it thinks and whether it shows that, and what it may do without asking. A choice counts at once. */
 class SettingsDialog(activity: Activity, private val chat: Chat) {
     private val view: View = activity.layoutInflater.inflate(R.layout.dialog_settings, null)
     private val dialog = AlertDialog.Builder(activity).setTitle(R.string.settings).setView(view).setPositiveButton(R.string.done, null).show()
@@ -36,6 +37,10 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
             if (mode != null && value != null) chat.choose(mode.id, value)
         }
         acceptAll.setOnClickListener { chat.choose(ALL, if (acceptAll.isChecked) "on" else "off") }
+        view.findViewById<Switch>(R.id.thoughts).run { // of the app, not of the conversation
+            isChecked = activity.app.backend.showThoughts
+            setOnClickListener { activity.app.backend.showThoughts = isChecked }
+        }
         chat.clearError()
         chat.loadSettings()
         update()
