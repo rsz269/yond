@@ -11,6 +11,7 @@
         <item name="android:textStyle">bold</item>
     </style>
     <style name="Bar" parent="android:Widget.Material.Toolbar">
+        <item name="android:contentInsetStart">20dp</item>
         <item name="android:titleTextAppearance">@style/BarTitle</item>
         <item name="android:subtitleTextAppearance">@style/BarSubtitle</item>
     </style>

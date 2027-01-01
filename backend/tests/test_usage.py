@@ -35,3 +35,12 @@ def test_other_answers():
 def test_models():
     assert _model({}) == (None, None, None)
     assert _model({"models": {"currentModelId": "a-b", "availableModels": [{"modelId": "a-b", "name": "A (B)"}]}}) == ("A (B)", "a-b", None)
+
+
+async def test_usage_during_a_turn(daemon):
+    async with daemon.running(), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        for _ in range(40):
+            turn = phone.prompt(id, "hello", timeout=5)
+            assert len((await phone.call("_yond/usage", sessionId=id))["limits"]) == 2
+            assert (await turn)["result"]["stopReason"] == "end_turn"

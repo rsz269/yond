@@ -11,12 +11,14 @@ state = json.load(open(PATH)) if os.path.exists(PATH) else {"sessions": {}, "sta
 state["starts"] += 1
 loaded, answers, lock = set(), {}, threading.Lock()
 cancelled = threading.Event()
+saving = threading.Lock()
 
 
 def save():
-    with open(PATH + ".tmp", "w") as f:
-        json.dump(state, f)
-    os.replace(PATH + ".tmp", PATH)
+    with saving:
+        with open(PATH + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(PATH + ".tmp", PATH)
 
 
 def send(**message):

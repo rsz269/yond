@@ -144,7 +144,7 @@ class ScreensTest {
         open.removeAt(open.lastIndex)
         open.last().restart().start().resume()
         shows(sessions, "A title")
-        shows(sessions, "(...)/project")
+        until("the folder") { "project" in texts(sessions).lines() }
         assertTrue(daemon.home.path !in texts(sessions))
         picture(sessions, "sessions")
         tap(sessions, "A title")

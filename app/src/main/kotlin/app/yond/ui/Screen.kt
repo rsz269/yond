@@ -29,8 +29,8 @@ fun Activity.show(layout: Int, list: Int = 0) {
     }
 }
 
-/** Where a conversation is. The way to the folder that the agent is confined to is left out. */
-val Session.place: String get() = clean(folder?.let { "(...)/$it" } ?: cwd)
+/** Where a conversation is, as seen from the folder that the agent is confined to. That one goes by its own name. */
+val Session.place: String get() = clean(folder?.ifEmpty { cwd.trimEnd('/').substringAfterLast('/') } ?: cwd)
 
 /** What to say about the connection; null if all is well. */
 fun Activity.connectionProblem(state: Client.State?): String? = when (state) {
