@@ -45,8 +45,9 @@ class Agent:
         ping_interval: float = 60,
         ping_timeout: float = 30,
         ready_timeout: float = 30,
+        before_exec: Callable[[], None] | None = None,
     ):
-        self.command = command
+        self.command, self.before_exec = command, before_exec
         self.on_update, self.on_request, self.on_state = on_update, on_request, on_state
         self.first_backoff, self.max_backoff = first_backoff, max_backoff
         self.ping_interval, self.ping_timeout, self.ready_timeout = ping_interval, ping_timeout, ready_timeout
@@ -96,6 +97,7 @@ class Agent:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=MAX_LINE,
+            preexec_fn=self.before_exec,
             start_new_session=True,  # so that its children can be stopped with it
         )
         log.info("agent started, pid %d", process.pid)

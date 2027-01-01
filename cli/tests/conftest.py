@@ -27,7 +27,7 @@ class Setup:
 
     def start(self):
         agent = f"{BIN}/python {ROOT}/backend/tests/fake_agent.py"
-        self.process = subprocess.Popen([BIN / "yondd", "run", "--host", "127.0.0.1", "--port", "0", "--agent", agent], env=self.env)
+        self.process = subprocess.Popen([BIN / "yondd", "run", "--host", "127.0.0.1", "--port", "0", "--no-sandbox", "--agent", agent], env=self.env)
         deadline = time.monotonic() + 10
         while subprocess.run([BINARY, "status"], env=self.env, capture_output=True, text=True).stdout.find("ready") < 0:
             assert time.monotonic() < deadline and self.process.poll() is None

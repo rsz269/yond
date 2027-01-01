@@ -18,6 +18,7 @@ from collections.abc import Callable, Coroutine
 from . import rpc
 from .agent import Agent, AgentUnavailable
 from .rpc import RpcError
+from .sandbox import Sandbox, scope_sockets
 from .store import Store, now
 
 log = logging.getLogger("yondd.hub")
@@ -27,8 +28,12 @@ FORWARDED = {"session/set_mode", "session/set_model", "session/set_config_option
 
 
 class Hub:
-    def __init__(self, store: Store, command: list[str], **agent_options):
+    def __init__(self, store: Store, command: list[str], *, sandbox: Sandbox | None = None, **agent_options):
         self.store = store
+        self.sandbox = sandbox
+        if sandbox:
+            command = sandbox.command(command)
+            agent_options["before_exec"] = scope_sockets
         self.agent = Agent(command, on_update=self._on_update, on_request=self._on_request, on_state=self._on_agent_state, **agent_options)
         self.listeners: set[Callable[[str | None], None]] = set()  # called with a session id, or None for the agent
         self._loaded: dict[str, int] = {}  # session id -> the agent generation that has it open
@@ -67,7 +72,10 @@ class Hub:
         }
 
     async def list_sessions(self) -> list[dict]:
-        """All sessions, including those started outside yond. Answers from memory if the agent is down."""
+        """
+        All sessions, including those started outside yond, unless they are where the agent cannot work and we have
+        nothing of them to show. Answers from memory if the agent is down.
+        """
         if self.agent.ready:
             try:
                 cursor = None
@@ -80,7 +88,15 @@ class Hub:
                         break
             except (RpcError, TimeoutError) as exc:
                 log.warning("could not list the agent's sessions: %s", exc or "timeout")
-        return [summary for session in self.store.sessions() if (summary := self.summary(session["id"]))]
+        shown = [session for session in self.store.sessions() if session["imported"] or self._allows(session["cwd"])]
+        return [summary for session in shown if (summary := self.summary(session["id"]))]
+
+    def _allows(self, cwd: str) -> bool:
+        return not self.sandbox or self.sandbox.allows(cwd)
+
+    def _require_allowed(self, cwd: str) -> None:
+        if not self._allows(cwd):
+            raise RpcError(rpc.INVALID_PARAMS, f"The agent may only work in {self.sandbox.root}, not in {cwd}")
 
     async def open(self, id: str) -> dict:
         """Makes sure the session's history is in the store, and describes the session."""
@@ -98,6 +114,7 @@ class Hub:
     async def new_session(self, cwd: str) -> dict:
         if not os.path.isabs(cwd) or not os.path.isdir(cwd):
             raise RpcError(rpc.INVALID_PARAMS, f"Not a folder on this computer: {cwd}")
+        self._require_allowed(cwd)
         answer = await self.agent.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
         id = answer["sessionId"]
         self.store.add_session(id, cwd, imported=True)
@@ -193,6 +210,7 @@ class Hub:
             session = self._require(id)
             if self._is_loaded(id):
                 return
+            self._require_allowed(session["cwd"])
             params = {"sessionId": id, "cwd": session["cwd"], "mcpServers": []}
             if session["imported"]:
                 answer = await self.agent.request("session/resume", params, timeout=120)

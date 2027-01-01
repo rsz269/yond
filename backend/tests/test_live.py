@@ -23,9 +23,11 @@ def children(pid: int) -> list[int]:
 
 
 async def test_live(tmp_path):
-    env = os.environ | {"YOND_HOME": str(tmp_path / "home")}
+    env = os.environ | {"YOND_HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "config")}
     project = tmp_path / "project"
     project.mkdir()
+    (tmp_path / "config/yondd").mkdir(parents=True)
+    (tmp_path / "config/yondd/config.toml").write_text(f'root = "{project}"\n')
     daemon = subprocess.Popen([YONDD, "run", "--host", "127.0.0.1", "--port", "7459"], env=env)
     try:
         await asyncio.sleep(2)

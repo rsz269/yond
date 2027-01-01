@@ -24,7 +24,7 @@ class Daemon : AutoCloseable {
     fun start() {
         assumeTrue("run `uv sync` in backend/ first", File(backend, ".venv/bin/yondd").exists())
         val agent = "$backend/.venv/bin/python $backend/tests/fake_agent.py"
-        val started = run("run", "--host", "127.0.0.1", "--port", "$port", "--agent", agent)
+        val started = run("run", "--host", "127.0.0.1", "--port", "$port", "--no-sandbox", "--agent", agent)
         process = started
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         val listening = Regex("listening on [^ ]*:(\\d+)")

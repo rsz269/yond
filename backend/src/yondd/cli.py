@@ -1,10 +1,12 @@
 import argparse
 import asyncio
+import fcntl
 import logging
 import os
 import shlex
 import signal
 import socket
+import sys
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -12,6 +14,7 @@ import segno
 
 from . import tls
 from .hub import Hub
+from .sandbox import ConfigError, Sandbox
 from .server import start_local_server, start_server
 from .store import Store
 
@@ -23,6 +26,10 @@ def home() -> Path:
     path = Path(os.environ.get("YOND_HOME") or Path.home() / ".local/share/yond")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     return path
+
+
+def config_file() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "yondd/config.toml"
 
 
 def open_store() -> Store:
@@ -48,9 +55,22 @@ def pairing_link(address: str, port: int, code: str, fingerprint: str) -> str:
 
 
 async def serve(args) -> None:
+    # A second daemon would think that the first one's turns were cut off.
+    lock = open(home() / "yondd.lock", "w")  # noqa: SIM115, ASYNC230 - until we exit
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("yondd is running already.") from None
+    sandbox = None
+    if args.no_sandbox:
+        log.warning("the agent runs without a sandbox, and can use all that you can")
+    else:
+        sandbox = Sandbox.load(config_file(), home())
+        sandbox.check()
+        log.info("the agent may use %s", sandbox.root)
     store = open_store()
     context = tls.server_context(*tls.ensure_certificate(home()))
-    hub = Hub(store, shlex.split(args.agent))
+    hub = Hub(store, shlex.split(args.agent), sandbox=sandbox)
     server = await start_server(hub, args.host, args.port, context)
     local = await start_local_server(hub, home() / "yondd.sock")  # after the port, which a second daemon fails to get
     port = server.sockets[0].getsockname()[1]
@@ -100,6 +120,7 @@ def main() -> None:
     command.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all)")
     command.add_argument("--port", type=int, default=DEFAULT_PORT)
     command.add_argument("--agent", default="agy acp", help="the ACP agent's command line (default: %(default)s)")
+    command.add_argument("--no-sandbox", action="store_true", help="let the agent use all that you can, whatever the configuration says")
     command.add_argument("--verbose", action="store_true")
     command.set_defaults(run=lambda args: asyncio.run(serve(args)))
 
@@ -117,4 +138,12 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("websockets").setLevel(logging.WARNING)
-    args.run(args)
+    try:
+        args.run(args)
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(os.EX_CONFIG) from None  # so that systemd does not try again
+
+
+if __name__ == "__main__":
+    main()

@@ -19,7 +19,7 @@ class DaemonTest {
         fun run(vararg args: String) = ProcessBuilder(yondd.path, *args)
             .redirectError(File(home, "log")).apply { environment()["YOND_HOME"] = home.path }.start()
 
-        val daemon = run("run", "--host", "127.0.0.1", "--port", "0", "--agent", "false")
+        val daemon = run("run", "--host", "127.0.0.1", "--port", "0", "--no-sandbox", "--agent", "false")
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while ("listening" !in File(home, "log").readText()) {

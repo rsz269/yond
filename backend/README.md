@@ -22,6 +22,31 @@ It adds what ACP over stdio lacks for use from a phone:
 
 **A paired phone can make the agent run commands on this computer.** Pair only your own, and revoke lost ones.
 
+## What the agent can use
+
+`~/.config/yondd/config.toml` says so, and `yondd` does not start without it:
+
+    root = "~/prj"                                 # the one folder in which it can work
+    read_only = ["~/.cargo/bin", "~/.rustup"]      # programs and files it can use but not change
+    docker = false                                 # true lets it do anything, as root
+
+The agent runs in [bubblewrap](https://github.com/containers/bubblewrap), as you and without root. Apart from the above it has:
+
+- `/usr`, and of `/etc` what programs commonly need, read-only;
+- a home folder of its own for caches, kept in `~/.local/share/yond/agent-home`, and an empty `/tmp`;
+- `~/.gemini`, where `agy` keeps its login and conversations; its settings and plugins there read-only, since an
+  `agy` outside uses them too. `agy` cannot update itself from inside.
+
+It does not have the rest of your home folder, `yondd`'s own data, other programs' processes, or sockets such as
+Docker's, D-Bus's, the SSH agent's and X11's (the last needs Linux 6.12). `yondd` itself is outside, where the agent
+cannot answer its own permission requests.
+
+It still has the network, including services on this computer and your home network, everything in `root`, and all
+of `agy`'s conversations. It can leave things in `root` that you run later, such as a git hook.
+
+Sessions in other folders are not listed unless they have been opened before, and cannot be continued.
+`--no-sandbox` turns all of this off.
+
 ## Tests
 
     uv run pytest                                      # a fake agent, a few seconds

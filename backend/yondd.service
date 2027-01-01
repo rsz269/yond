@@ -1,17 +1,20 @@
-# A systemd user service. To install:
-#   uv tool install ./backend
+# A systemd user service, which starts yondd when you log in. To install:
+#   uv tool install ./backend        # a copy, which the agent cannot change; again after each update
 #   cp backend/yondd.service ~/.config/systemd/user/
 #   systemctl --user enable --now yondd
-#   loginctl enable-linger    # optional: keeps it running while you are logged out
+#   loginctl enable-linger           # optional: starts it with the computer, and keeps it while you are logged out
+# What it says: journalctl --user -u yondd
 [Unit]
 Description=yond daemon
 
 [Service]
 ExecStart=%h/.local/bin/yondd run
-# The agent and the commands it runs see this PATH, not your shell's.
+# Where to find the agent. What it can use is in ~/.config/yondd/config.toml.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=always
-RestartSec=2
+RestartSec=5
+# Something is wrong with the configuration or the sandbox, and trying again will not help.
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=default.target
