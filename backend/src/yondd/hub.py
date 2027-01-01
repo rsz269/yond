@@ -152,6 +152,9 @@ class Hub:
     async def usage(self, id: str) -> list[dict]:
         """The limits that apply to the session's model. Empty if the agent does not tell."""
         _, model, _ = _model(json.loads(self._require(id)["config"]))
+        if not model:  # not opened yet, or just now
+            await self.open(id)
+            _, model, _ = _model(json.loads(self._require(id)["config"]))
         if not model or not usage.supported(self.agent.info):
             return []
         async with self._usage_lock:
@@ -365,6 +368,7 @@ class Hub:
         self.store.update_session(id, imported=1, mark=mark)
         self._keep_config(id, answer)
         self._wake(id)
+        self._changed(id)  # what was told meanwhile lacked things
 
     async def _ask_new_agent(self, method: str, params: dict) -> dict:
         agent = self._new_agent()

@@ -135,7 +135,9 @@ for line in sys.stdin:
         if method == "session/load":
             for kind, text in state["sessions"][session]["history"]:
                 update(session, sessionUpdate=kind, content={"type": "text", "text": text})
-        send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}})
+            update(session, sessionUpdate="session_info_update", title=state["sessions"][session]["title"])
+            time.sleep(0.1)
+        send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}, "configOptions": OPTIONS})
     elif method == "session/prompt" and params["prompt"][0]["text"] == "/usage":
         state["usages"] = state.get("usages", 0) + 1
         save()

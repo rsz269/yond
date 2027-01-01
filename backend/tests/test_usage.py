@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime
 
@@ -44,3 +45,17 @@ async def test_usage_during_a_turn(daemon):
             turn = phone.prompt(id, "hello", timeout=5)
             assert len((await phone.call("_yond/usage", sessionId=id))["limits"]) == 2
             assert (await turn)["result"]["stopReason"] == "end_turn"
+
+
+async def test_opening_for_the_first_time(daemon):
+    """What is told while the history comes in lacks the model, and must not be the last word."""
+    old = {"cwd": str(daemon.project), "title": "Old", "history": [["user_message_chunk", "hi"]]}
+    daemon.state.write_text(json.dumps({"starts": 0, "sessions": {"old": old}}))
+    async with daemon.running(), daemon.phone() as phone:
+        while not (await phone.call("session/list"))["sessions"]:
+            await asyncio.sleep(0.01)
+        opening, limits = await asyncio.gather(phone.call("_yond/session/subscribe", sessionId="old"), phone.call("_yond/usage", sessionId="old"))
+        assert opening["session"]["_meta"]["model"] == "Gemini Neon" and len(limits["limits"]) == 2
+        await asyncio.sleep(0.1)
+        told = [n["params"]["session"]["_meta"].get("model") for n in phone.notes if n["method"] == "_yond/session/changed"]
+        assert told[0] is None and told[-1] == "Gemini Neon"
