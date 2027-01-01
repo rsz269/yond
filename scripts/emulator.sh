@@ -86,7 +86,7 @@ case "$command" in
     run)
         ./gradlew --quiet ":app:assemble${variant^}"
         boot
-        "$ADB" -s "$SERIAL" install -r "app/build/outputs/apk/$variant/app-$variant.apk"
+        "$ADB" -s "$SERIAL" install -r "$(ls -t app/build/outputs/apk/$variant/app-$variant-*.apk | head -1)"
         id=app.yond
         [[ $variant == debug ]] && id+=.debug
         "$ADB" -s "$SERIAL" shell am start -W -n "$id/app.yond.ui.SessionsActivity"

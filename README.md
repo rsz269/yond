@@ -59,7 +59,7 @@ laid out again.
 
 ## Running
 
-    ./gradlew :app:assembleRelease   # app/build/outputs/apk/release/app-release.apk
+    ./gradlew :app:assembleRelease   # app/build/outputs/apk/release/app-release-N.apk; N counts commits
     scripts/emulator.sh              # build, boot the emulator if needed, install, launch
     scripts/emulator.sh --release    # the same with the optimized build
     scripts/emulator.sh stop

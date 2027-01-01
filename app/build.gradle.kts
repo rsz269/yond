@@ -39,6 +39,11 @@ android {
     }
 }
 
+// app-release-123.apk: a new name each time, so that a phone that downloads it cannot mix it up with an older one.
+androidComponents.onVariants { variant ->
+    variant.outputs.forEach { it.outputFileName.set(it.versionCode.map { code -> "app-${variant.name}-$code.apk" }) }
+}
+
 // Every dependency here costs APK size and startup time; see README.md before adding one.
 dependencies {
     implementation("androidx.core:core:1.20.0")
