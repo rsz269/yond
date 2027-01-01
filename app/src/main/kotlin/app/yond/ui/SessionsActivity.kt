@@ -11,6 +11,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -19,6 +20,7 @@ import app.yond.app
 import app.yond.core.ConnectionException
 import app.yond.core.RpcException
 import app.yond.core.Session
+import java.time.Instant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -26,7 +28,13 @@ import kotlinx.coroutines.launch
 /** All conversations. */
 class SessionsActivity : Activity() {
     private val backend get() = app.backend
-    private val adapter = SessionAdapter({ startActivity(ConversationActivity.intent(this, it)) }, ::confirmDelete)
+    private val recent = SessionAdapter(::open, ::confirmDelete)
+    private val older = SessionAdapter(::open, ::confirmDelete)
+    private val between = OlderAdapter {
+        showOlder = !showOlder
+        showSessions()
+    }
+    private var showOlder = false
     private val refresher: SwipeRefreshLayout get() = findViewById(R.id.refresh)
     private var watching: Job? = null
 
@@ -38,12 +46,28 @@ class SessionsActivity : Activity() {
             it.layoutManager = LinearLayoutManager(this)
             it.setHasFixedSize(true)
             it.itemAnimator = null
-            it.adapter = adapter
+            it.adapter = ConcatAdapter(recent, between, older)
         }
+        showOlder = savedInstanceState?.getBoolean(SHOW_OLDER) == true
         findViewById<View>(R.id.pair).setOnClickListener { openPairing() }
         refresher.setColorSchemeResources(R.color.accent)
         refresher.setProgressBackgroundColorSchemeResource(R.color.panel)
         refresher.setOnRefreshListener { refresh() }
+    }
+
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putBoolean(SHOW_OLDER, showOlder)
+    }
+
+    private fun open(session: Session) = startActivity(ConversationActivity.intent(this, session))
+
+    private fun showSessions() {
+        val now = Instant.now()
+        val (old, new) = backend.sessions.value.orEmpty().partition { it.isOld(now) }
+        recent.submitList(new)
+        between.show(old.size, showOlder)
+        older.submitList(if (showOlder) old else emptyList())
     }
 
     private fun refresh() {
@@ -64,7 +88,7 @@ class SessionsActivity : Activity() {
             combine(backend.server, backend.state, backend.sessions) { server, state, sessions -> Triple(server, state, sessions) }
                 .collect { (server, state, sessions) ->
                     actionBar?.subtitle = if (server == null) null else connectionProblem(state) ?: server.name
-                    adapter.submitList(sessions.orEmpty())
+                    showSessions()
                     val empty = findViewById<TextView>(R.id.empty)
                     empty.setText(if (server == null) R.string.not_paired else if (sessions == null) R.string.loading else R.string.sessions_empty)
                     empty.visibility = if (sessions.isNullOrEmpty()) View.VISIBLE else View.GONE
@@ -73,7 +97,7 @@ class SessionsActivity : Activity() {
                     invalidateOptionsMenu()
                 }
         }
-        adapter.notifyDataSetChanged() // the times have changed
+        for (adapter in listOf(recent, older)) adapter.notifyDataSetChanged() // the times have changed
     }
 
     override fun onStop() {
@@ -172,5 +196,6 @@ class SessionsActivity : Activity() {
         const val MENU_PAIR = 2
         const val MENU_UNPAIR = 3
         const val MAX_FOLDERS = 30
+        const val SHOW_OLDER = "older"
     }
 }

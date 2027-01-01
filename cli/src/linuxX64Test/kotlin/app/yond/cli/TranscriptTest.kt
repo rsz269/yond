@@ -129,6 +129,7 @@ class TranscriptTest {
             "▸ aaaaaaaa    2m  ~/p          T\n? bbbbbbbb    4h  /home/user2  T\n  bbbbbbbb     ?  ~            T\n",
             listing(sessions, false, "/home/u", now),
         )
+        assertEquals("● aaaaaaaa", listing(listOf(sessions[0].copy(running = false, terminal = true)), false, "/", now).take(10))
         assertEquals("5 more: yond list --all", listing(List(25) { sessions[0] }, false, "/", now).trim().lines().last())
         assertEquals(sessions[0], find(sessions, "a"))
         for (wrong in listOf("b", "c")) assertEquals(true, runCatching { find(sessions, wrong) }.exceptionOrNull() is Problem)

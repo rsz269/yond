@@ -4,6 +4,10 @@
     <string name="loading">Loading…</string>
     <string name="sessions_title">Conversations</string>
     <string name="sessions_empty">No conversations yet</string>
+    <plurals name="older">
+        <item quantity="one">%1$d older conversation</item>
+        <item quantity="other">%1$d older conversations</item>
+    </plurals>
     <string name="untitled">Untitled</string>
     <string name="now">Just now</string>
     <string name="status_running">Working</string>

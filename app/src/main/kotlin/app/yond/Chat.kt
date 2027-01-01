@@ -10,6 +10,7 @@ import app.yond.core.RpcException
 import app.yond.core.Step
 import app.yond.core.Update
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -44,7 +45,10 @@ class Chat internal constructor(
         fun onStatus()
     }
 
-    internal class Outgoing(val id: String, val text: String)
+    internal class Outgoing(val id: String, val text: String) {
+        /** When it has come back as a part of the conversation. */
+        val arrival = CompletableDeferred<Unit>()
+    }
     private class Live(val client: Client, val scope: CoroutineScope)
 
     /** Null until the first message of a new conversation has got through. */
@@ -235,7 +239,7 @@ class Chat internal constructor(
                     if (loading) error = null
                     loading = false
                 }
-                outgoing.removeAll { conversation.has(it.id) }
+                outgoing.removeAll { message -> conversation.has(message.id).also { if (it) message.arrival.complete(Unit) } }
                 show()
                 closeIfDone()
             }
@@ -287,6 +291,7 @@ class Chat internal constructor(
                 }
             }
             client.send(id, message.text, message.id) // returns when the agent is done
+            withTimeoutOrNull(ARRIVAL_MS) { message.arrival.await() } // or it would be gone from the screen until then
         } catch (e: RpcException) {
             returned = listOfNotNull(returned, message.text).joinToString("\n\n")
             fail("Not sent: ${e.message}")
@@ -306,6 +311,7 @@ class Chat internal constructor(
     private companion object {
         const val NOT_FOUND = -32002
         const val RETRY_MS = 3_000L
+        const val ARRIVAL_MS = 10_000L
         const val LIMITS_MS = 60_000L
         const val MAX_BATCH = 2_000
     }

@@ -7,14 +7,14 @@ import kotlin.time.Instant
 const val ID_LENGTH = 8
 private const val SHORT_LIST = 20
 
-/** The table of `yond list`, for sessions sorted already. */
+/** The table of `yond list`, for sessions sorted already. Marks those that ask something (?), work (▸) or are open in a terminal (●). */
 fun listing(sessions: List<Session>, all: Boolean, home: String, now: Instant): String = buildString {
     if (sessions.isEmpty()) appendLine("No conversations yet.")
     val shown = if (all) sessions else sessions.take(SHORT_LIST)
     val folders = shown.map { clean(if (it.cwd == home || it.cwd.startsWith("$home/")) "~" + it.cwd.removePrefix(home) else it.cwd) }
     val width = folders.maxOfOrNull { it.columns() } ?: 0
     for ((session, folder) in shown.zip(folders)) {
-        val mark = if (session.pendingPermissions > 0) "?" else if (session.running) "▸" else " "
+        val mark = if (session.pendingPermissions > 0) "?" else if (session.running) "▸" else if (session.terminal) "●" else " "
         val padding = " ".repeat(width - folder.columns())
         appendLine("$mark ${clean(session.id).take(ID_LENGTH)}  ${age(session.updatedAt, now).padStart(4)}  $folder$padding  ${clean(session.title ?: "(no title)").replace('\n', ' ')}")
     }

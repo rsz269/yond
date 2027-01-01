@@ -14,7 +14,7 @@ Talk to a coding agent on your computer from your phone or terminal.
 
     yond                    # start a conversation in this folder
     yond -c                 # go on with the latest one here
-    yond list               # all of them, also those started from a phone
+    yond list               # all of them, also those started from a phone; ? needs an answer, ▸ works, ● is open in a terminal
     yond open ID            # the first characters of an id are enough
     yond pair 'LINK'        # on another computer, with the link from `yondd pair`
 

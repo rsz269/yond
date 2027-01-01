@@ -196,6 +196,28 @@ class ScreensTest {
         shows(conversation, "--continue --quiet")
     }
 
+    @Test fun olderConversations() {
+        val sessions = listOf("first", "second").joinToString { """"$it": {"cwd": "${daemon.project}", "title": "The $it", "history": []}""" }
+        File(daemon.home, "prj/agent.json").writeText("""{"starts": 0, "sessions": {$sessions}}""")
+        daemon.start()
+        val list = pairByLink()
+        shows(list, "▸ 2 older conversations")
+        assertTrue("The first" !in texts(list) && "No conversations" !in texts(list))
+        tap(list, "2 older")
+        shows(list, "The first")
+        shows(list, "▾ 2 older conversations")
+        picture(list, "older")
+        open.last().recreate() // turning the phone keeps it open
+        val turned = open.last().get()
+        shows(turned, "The second")
+        tap(turned, "2 older")
+        until("them to hide") { "The second" !in texts(turned) }
+        val terminal = daemon.terminal("first") // no longer inactive
+        shows(turned, "▸ 1 older conversation")
+        shows(turned, "● Open in a terminal")
+        terminal.outputStream.close()
+    }
+
     @Test fun besideATerminal() {
         daemon.start()
         pairByLink()
