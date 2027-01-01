@@ -44,7 +44,7 @@ cannot answer its own permission requests.
 It still has the network, including services on this computer and your home network, everything in `root`, and all
 of `agy`'s conversations. It can leave things in `root` that you run later, such as a git hook.
 
-Sessions in other folders are not listed unless they have been opened before, and cannot be continued.
+Sessions in other folders are not listed, and cannot be continued.
 `--no-sandbox` turns all of this off.
 
 ## Tests
@@ -72,8 +72,8 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | Method | |
 |---|---|
 | `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` |
-| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions` |
-| `session/new {cwd}` | Answers like subscribe |
+| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, and `folder`, which is `cwd` as seen from the folder the agent may use |
+| `session/new {cwd}` | Answers like subscribe. `cwd` can be relative to the folder the agent may use |
 | `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
 | `session/cancel {sessionId}` | |
 | `session/set_mode`, `session/set_model`, `session/set_config_option` | Passed to the agent |

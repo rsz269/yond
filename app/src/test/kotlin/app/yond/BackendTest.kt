@@ -2,6 +2,7 @@ package app.yond
 
 import app.yond.core.Block
 import app.yond.core.Client
+import app.yond.core.ConnectionException
 import app.yond.core.RpcException
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -137,6 +138,22 @@ class BackendTest {
             assertTrue(chat.error!!, "Not a folder" in chat.error!!)
             assertEquals("hello", chat.takeReturned())
             assertEquals(emptyList<Row>(), chat.rows)
+        }
+    }
+
+    @Test fun refreshing() {
+        daemon.start()
+        app(pair = true) { backend ->
+            backend.setWanted(true)
+            until("the list") { backend.sessions.value != null }
+            backend.refresh()
+            daemon.stop()
+            until("offline") { backend.state.value is Client.State.Offline }
+            delay(2_000) // the waits between tries get longer
+            assertTrue(runCatching { backend.refresh() }.exceptionOrNull() is ConnectionException)
+            daemon.start()
+            backend.refresh()
+            until("the connection") { backend.state.value is Client.State.Connected }
         }
     }
 

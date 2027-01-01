@@ -37,7 +37,7 @@ class SessionAdapter(private val onOpen: (Session) -> Unit, private val onHold: 
         fun bind(session: Session) {
             val context = itemView.context
             title.text = session.title?.let(::clean)?.replace('\n', ' ')?.ifBlank { null } ?: context.getString(R.string.untitled)
-            folder.text = clean(session.cwd)
+            folder.text = session.place
             val status = when {
                 session.pendingPermissions > 0 -> R.string.status_asks
                 session.running -> R.string.status_running

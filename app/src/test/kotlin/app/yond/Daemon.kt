@@ -8,23 +8,28 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assume.assumeTrue
 
 /** The real daemon, with the fake agent from backend/tests. */
-class Daemon : AutoCloseable {
+class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
     val home: File = Files.createTempDirectory("yond-app-test").toFile()
-    val project = File(home, "project").apply { mkdir() }
+    val project = File(home, "prj/project").apply { mkdirs() }
     private val backend = File(System.getProperty("backend")!!)
+    private val state = File(home, "prj/agent.json")
     private var port = 0
     private var process: Process? = null
 
     private fun run(vararg args: String): Process = ProcessBuilder(File(backend, ".venv/bin/yondd").path, *args)
         .redirectError(File(home, "log")).apply {
+            environment()["XDG_CONFIG_HOME"] = File(home, "config").path
             environment()["YOND_HOME"] = File(home, "data").path
-            environment()["FAKE_AGENT_STATE"] = File(home, "agent.json").path
+            environment()["FAKE_AGENT_STATE"] = state.path
         }.start()
 
     fun start() {
         assumeTrue("run `uv sync` in backend/ first", File(backend, ".venv/bin/yondd").exists())
-        val agent = "$backend/.venv/bin/python $backend/tests/fake_agent.py"
-        val started = run("run", "--host", "127.0.0.1", "--port", "$port", "--no-sandbox", "--agent", agent)
+        val agent = "env FAKE_AGENT_STATE=$state /usr/bin/python3 $backend/tests/fake_agent.py"
+        File(home, "config/yondd").mkdirs()
+        File(home, "config/yondd/config.toml").writeText("root = \"$home/prj\"\nread_only = [\"$backend\"]\n")
+        val how = if (sandbox) emptyArray() else arrayOf("--no-sandbox")
+        val started = run("run", "--host", "127.0.0.1", "--port", "$port", *how, "--agent", agent)
         process = started
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         val listening = Regex("listening on [^ ]*:(\\d+)")

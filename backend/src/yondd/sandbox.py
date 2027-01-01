@@ -86,6 +86,11 @@ class Sandbox:
         path, root = Path(os.path.normpath(cwd)), self.root.resolve()
         return (path.is_relative_to(self.root) or path.is_relative_to(root)) and path.resolve().is_relative_to(root)
 
+    def name(self, cwd: str) -> str:
+        """An allowed folder, as seen from the root, which is ''."""
+        name = str(Path(cwd).resolve().relative_to(self.root.resolve()))
+        return "" if name == "." else name
+
     def command(self, agent: list[str]) -> list[str]:
         """The command line that runs `agent` inside."""
         bwrap = shutil.which("bwrap")

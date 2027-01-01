@@ -12,7 +12,7 @@
     <string name="new_session">New</string>
     <string name="folder_title">In which folder?</string>
     <string name="folder_other">Another…</string>
-    <string name="folder_hint">/full/path/on/the/computer</string>
+    <string name="folder_hint">folder or /full/path</string>
 
     <string name="delete">Delete</string>
     <string name="delete_title">Delete “%1$s”?</string>

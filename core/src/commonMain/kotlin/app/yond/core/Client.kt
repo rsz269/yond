@@ -1,10 +1,13 @@
 package app.yond.core
 
 import app.yond.core.ConnectionException.Reason
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -40,11 +43,15 @@ class Client(
     private sealed interface Delivery {
         class Of(val id: String, val update: Update) : Delivery
         class Lost(val socket: RpcSocket) : Delivery
+
+        /** Somebody wants the list anew, and to know when it has come. */
+        class Refresh(val done: CompletableDeferred<Unit>) : Delivery
     }
 
     private val link = MutableStateFlow(Link(State.Connecting))
     private val followers = MutableStateFlow(emptyMap<String, Channel<Delivery>>())
     private val watchers = MutableStateFlow(emptyList<Channel<Delivery>>())
+    private val hurry = Channel<Unit>(Channel.CONFLATED) // do not wait before the next try
     private val job = scope.launch { stayConnected() }
 
     val state: Flow<State> = link.map { it.state }.distinctUntilChanged()
@@ -61,12 +68,14 @@ class Client(
         val deliveries = Channel<Delivery>(Channel.UNLIMITED)
         watchers.update { it + deliveries }
         var socket: RpcSocket? = null
+        val refreshing = ArrayList<CompletableDeferred<Unit>>()
         try {
             while (true) {
-                socket = socket(otherThan = socket)
+                if (refreshing.isEmpty()) socket = socket(otherThan = socket)
                 val known = try {
-                    socket.call("session/list").sessions().associateByTo(HashMap()) { it.id }
+                    socket!!.call("session/list").sessions().associateByTo(HashMap()) { it.id }
                 } catch (_: ConnectionException) {
+                    refreshing.clear() // who waits notices by themselves
                     continue
                 }
                 var changed = true
@@ -74,9 +83,15 @@ class Client(
                     val delivery = deliveries.tryReceive().getOrNull() ?: run {
                         if (changed) emit(known.values.sortedByDescending { it.updatedAt })
                         changed = false
+                        refreshing.forEach { it.complete(Unit) }
+                        refreshing.clear()
                         deliveries.receive()
                     }
                     if (delivery is Delivery.Lost && delivery.socket === socket) break
+                    if (delivery is Delivery.Refresh) {
+                        refreshing += delivery.done
+                        break
+                    }
                     if (delivery !is Delivery.Of) continue
                     val session = (delivery.update as? Update.Changed)?.session
                     if (session == null) {
@@ -89,6 +104,29 @@ class Client(
             }
         } finally {
             watchers.update { it - deliveries }
+        }
+    }
+
+    /**
+     * Has [watchSessions] ask for the list again, for what the daemon is not told of, and returns when that is done.
+     * Without a connection, tries to get one now. Fails with a [ConnectionException] if there is none.
+     */
+    suspend fun refresh() {
+        val before = link.value
+        if (before.socket == null) {
+            hurry.trySend(Unit)
+            val now = link.first { it.socket != null || (it !== before && it.state is State.Offline) || (it.state as? State.Offline)?.final == true }
+            if (now.socket == null) throw ConnectionException((now.state as State.Offline).reason)
+            return // it asks for the list by itself
+        }
+        val asked = watchers.value.map { watcher -> CompletableDeferred<Unit>().also { watcher.trySend(Delivery.Refresh(it)) } }
+        coroutineScope {
+            val lost = launch {
+                link.first { it !== before }
+                throw ConnectionException(Reason.UNREACHABLE)
+            }
+            asked.awaitAll()
+            lost.cancel()
         }
     }
 
@@ -214,7 +252,7 @@ class Client(
             link.value = Link(State.Offline(reason, final))
             if (socket != null) (followers.value.values + watchers.value).forEach { it.trySend(Delivery.Lost(socket)) }
             if (final) return
-            delay(retryDelaysMs[minOf(failures++, retryDelaysMs.lastIndex)])
+            withTimeoutOrNull(retryDelaysMs[minOf(failures++, retryDelaysMs.lastIndex)]) { hurry.receive() }
         }
     }
 

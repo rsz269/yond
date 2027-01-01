@@ -68,13 +68,14 @@ class Hub:
                 "lastSeq": self.store.last_seq(id),
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
+                **({"folder": self.sandbox.name(session["cwd"])} if self.sandbox and self._allows(session["cwd"]) else {}),
             },
         }
 
     async def list_sessions(self) -> list[dict]:
         """
-        All sessions, including those started outside yond, unless they are where the agent cannot work and we have
-        nothing of them to show. Answers from memory if the agent is down.
+        All sessions where the agent can work, including those started outside yond. Answers from memory if the agent
+        is down.
         """
         if self.agent.ready:
             try:
@@ -88,7 +89,7 @@ class Hub:
                         break
             except (RpcError, TimeoutError) as exc:
                 log.warning("could not list the agent's sessions: %s", exc or "timeout")
-        shown = [session for session in self.store.sessions() if session["imported"] or self._allows(session["cwd"])]
+        shown = [session for session in self.store.sessions() if self._allows(session["cwd"])]
         return [summary for session in shown if (summary := self.summary(session["id"]))]
 
     def _allows(self, cwd: str) -> bool:
@@ -96,7 +97,7 @@ class Hub:
 
     def _require_allowed(self, cwd: str) -> None:
         if not self._allows(cwd):
-            raise RpcError(rpc.INVALID_PARAMS, f"The agent may only work in {self.sandbox.root}, not in {cwd}")
+            raise RpcError(rpc.INVALID_PARAMS, f"The agent may not work in {cwd}. Where it may is set in yondd's config.toml.")
 
     async def open(self, id: str) -> dict:
         """Makes sure the session's history is in the store, and describes the session."""
@@ -112,8 +113,11 @@ class Hub:
     # Acting
 
     async def new_session(self, cwd: str) -> dict:
+        asked = cwd
+        if self.sandbox:
+            cwd = os.path.normpath(self.sandbox.root / cwd)  # which leaves a full path as it is
         if not os.path.isabs(cwd) or not os.path.isdir(cwd):
-            raise RpcError(rpc.INVALID_PARAMS, f"Not a folder on this computer: {cwd}")
+            raise RpcError(rpc.INVALID_PARAMS, f"Not a folder on this computer: {asked}")
         self._require_allowed(cwd)
         answer = await self.agent.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
         id = answer["sessionId"]
@@ -287,6 +291,8 @@ class Hub:
         self._changed(id)
 
     def _changed(self, id: str) -> None:
+        if (session := self.store.session(id)) and not self._allows(session["cwd"]):
+            return  # nobody has it in their list
         for listener in list(self.listeners):
             listener(id)
 

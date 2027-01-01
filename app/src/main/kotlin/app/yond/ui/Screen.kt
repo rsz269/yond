@@ -10,6 +10,8 @@ import app.yond.R
 import app.yond.app
 import app.yond.core.Client
 import app.yond.core.ConnectionException.Reason
+import app.yond.core.Session
+import app.yond.core.clean
 
 /** Shows a layout edge to edge, with its toolbar. [list], if given, scrolls behind the navigation bar; all else stays clear of the system's bars. */
 fun Activity.show(layout: Int, list: Int = 0) {
@@ -26,6 +28,9 @@ fun Activity.show(layout: Int, list: Int = 0) {
         WindowInsetsCompat.CONSUMED
     }
 }
+
+/** Where a conversation is. The way to the folder that the agent is confined to is left out. */
+val Session.place: String get() = clean(folder?.let { "(...)/$it" } ?: cwd)
 
 /** What to say about the connection; null if all is well. */
 fun Activity.connectionProblem(state: Client.State?): String? = when (state) {

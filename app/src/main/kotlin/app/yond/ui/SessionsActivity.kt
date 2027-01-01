@@ -13,6 +13,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import app.yond.R
 import app.yond.app
 import app.yond.core.ConnectionException
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 class SessionsActivity : Activity() {
     private val backend get() = app.backend
     private val adapter = SessionAdapter({ startActivity(ConversationActivity.intent(this, it)) }, ::confirmDelete)
+    private val refresher: SwipeRefreshLayout get() = findViewById(R.id.refresh)
     private var watching: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +41,21 @@ class SessionsActivity : Activity() {
             it.adapter = adapter
         }
         findViewById<View>(R.id.pair).setOnClickListener { openPairing() }
+        refresher.setColorSchemeResources(R.color.accent)
+        refresher.setProgressBackgroundColorSchemeResource(R.color.panel)
+        refresher.setOnRefreshListener { refresh() }
+    }
+
+    private fun refresh() {
+        app.scope.launch {
+            try {
+                backend.refresh()
+            } catch (e: ConnectionException) {
+                Toast.makeText(applicationContext, reasonText(e.reason), Toast.LENGTH_SHORT).show()
+            } finally {
+                refresher.isRefreshing = false
+            }
+        }
     }
 
     override fun onStart() {
@@ -51,6 +68,7 @@ class SessionsActivity : Activity() {
                     val empty = findViewById<TextView>(R.id.empty)
                     empty.setText(if (server == null) R.string.not_paired else if (sessions == null) R.string.loading else R.string.sessions_empty)
                     empty.visibility = if (sessions.isNullOrEmpty()) View.VISIBLE else View.GONE
+                    refresher.isEnabled = server != null
                     findViewById<View>(R.id.pair).visibility = if (server == null) View.VISIBLE else View.GONE
                     invalidateOptionsMenu()
                 }
@@ -91,12 +109,12 @@ class SessionsActivity : Activity() {
 
     /** For a new conversation: one that was used before, or another. */
     private fun chooseFolder() {
-        val folders = backend.sessions.value.orEmpty().map { it.cwd }.distinct().take(MAX_FOLDERS)
+        val folders = backend.sessions.value.orEmpty().distinctBy { it.cwd }.take(MAX_FOLDERS)
         if (folders.isEmpty()) return enterFolder("")
         AlertDialog.Builder(this)
             .setTitle(R.string.folder_title)
-            .setItems(folders.toTypedArray()) { _, which -> begin(folders[which]) }
-            .setNeutralButton(R.string.folder_other) { _, _ -> enterFolder(folders[0]) }
+            .setItems(folders.map { it.place }.toTypedArray()) { _, which -> begin(folders[which].cwd) }
+            .setNeutralButton(R.string.folder_other) { _, _ -> enterFolder(folders[0].run { folder ?: cwd }) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
@@ -120,7 +138,7 @@ class SessionsActivity : Activity() {
 
     private fun confirmDelete(session: Session) {
         AlertDialog.Builder(this)
-            .setTitle(getString(R.string.delete_title, session.title ?: session.cwd))
+            .setTitle(getString(R.string.delete_title, session.title ?: session.place))
             .setMessage(R.string.delete_message)
             .setPositiveButton(R.string.delete) { _, _ -> delete(session) }
             .setNegativeButton(android.R.string.cancel, null)

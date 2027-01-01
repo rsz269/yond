@@ -157,11 +157,22 @@ async def test_sessions(home, daemon):
         assert (await phone.prompt(session, "hello"))["result"]["stopReason"] == "end_turn"
         listed = {each["sessionId"] for each in (await phone.call("session/list"))["sessions"]}
         assert listed == {session, "here"}
+        daemon.store.update_session("elsewhere", imported=1)
+        daemon.hub._changed("elsewhere")
+        below = (await phone.call("session/new", cwd="a"))["session"]
+        assert (below["cwd"], below["_meta"]["folder"]) == (f"{home.project}/a", "a")
+        folders = {each["sessionId"]: each["_meta"]["folder"] for each in (await phone.call("session/list"))["sessions"]}
+        assert folders == {session: "", "here": "", below["sessionId"]: "a"}
+        assert not [n for n in phone.notes if "elsewhere" in str(n)]
+        daemon.store.update_session("elsewhere", imported=0)
+        for wrong in ("../other", "nothing"):
+            message = (await phone.error("session/new", cwd=wrong))["message"]
+            assert "may not work" in message or message.endswith(": nothing")
         for error in (
             await phone.error("session/new", cwd=str(home.path / "other")),
             await phone.error("_yond/session/subscribe", sessionId="elsewhere"),
         ):
-            assert f"only work in {home.project}" in error["message"]
+            assert f"may not work in {home.path}/other" in error["message"]
         pid = daemon.hub.agent._process.pid
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)

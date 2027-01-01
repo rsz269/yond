@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Where the pairing is kept. */
 interface ServerStore {
@@ -111,6 +112,11 @@ class Backend(
         client.delete(id) // we are told of it like everybody else
     }
 
+    /** Gets the list anew. Fails with a [ConnectionException]. */
+    suspend fun refresh() {
+        withTimeoutOrNull(REFRESH_MS) { _client.value?.refresh() } ?: throw ConnectionException(ConnectionException.Reason.UNREACHABLE)
+    }
+
     private fun cacheOf(server: PairedServer) = Cache(File(folder, server.id.filter { it.isLetterOrDigit() || it == '-' }.ifEmpty { "server" }))
 
     private fun use(server: PairedServer?) {
@@ -160,6 +166,10 @@ class Backend(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val REFRESH_MS = 15_000L
     }
 }
 

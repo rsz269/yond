@@ -35,7 +35,7 @@ import org.robolectric.shadows.ShadowDialog
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w400dp-h800dp-xhdpi")
 class ScreensTest {
-    private val daemon = Daemon()
+    private val daemon = Daemon(sandbox = true)
     private val open = ArrayList<ActivityController<out Activity>>()
 
     @After fun stop() {
@@ -103,7 +103,7 @@ class ScreensTest {
         // With nothing to choose from, a folder has to be typed.
         shadowOf(sessions).clickMenuItem(1)
         val dialog = ShadowDialog.getLatestDialog() as AlertDialog
-        views(dialog.window!!.decorView).filterIsInstance<EditText>().single().setText(daemon.project.path)
+        views(dialog.window!!.decorView).filterIsInstance<EditText>().single().setText("project")
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
         val conversation = start(ConversationActivity::class.java, follow(sessions))
@@ -129,6 +129,8 @@ class ScreensTest {
         open.removeAt(open.lastIndex)
         open.last().restart().start().resume()
         shows(sessions, "A title")
+        shows(sessions, "(...)/project")
+        assertTrue(daemon.home.path !in texts(sessions))
         picture(sessions, "sessions")
         tap(sessions, "A title")
         daemon.stop()

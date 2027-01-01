@@ -48,6 +48,7 @@ androidComponents.onVariants { variant ->
 dependencies {
     implementation("androidx.core:core:1.20.0")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.2.0")
     implementation(project(":core"))
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0") // the scanner itself is part of Google Play services
 

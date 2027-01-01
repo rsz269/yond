@@ -14,6 +14,7 @@ data class Session(
     val lastSeq: Long, // of its newest event
     val running: Boolean,
     val pendingPermissions: Int,
+    val folder: String? = null, // [cwd] from the folder that the agent is confined to, if it is; that one is ""
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("sessionId", id)
@@ -24,6 +25,7 @@ data class Session(
             put("lastSeq", lastSeq)
             put("running", running)
             put("pendingPermissions", pendingPermissions)
+            if (folder != null) put("folder", folder)
         }
     }
 
@@ -39,6 +41,7 @@ data class Session(
                 lastSeq = meta.long("lastSeq") ?: 0,
                 running = meta.text("running") == "true",
                 pendingPermissions = meta.int("pendingPermissions") ?: 0,
+                folder = meta.text("folder"),
             )
         }
     }

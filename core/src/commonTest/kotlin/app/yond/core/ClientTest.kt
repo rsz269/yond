@@ -6,7 +6,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
@@ -24,6 +27,7 @@ class ClientTest {
     /** What each connection answers, in order: gets the method, its params, and how to answer. Null refuses the connection. */
     private fun test(
         vararg connections: (FakeServer.(method: String, params: JsonObject?, answer: (String) -> Unit) -> Unit)?,
+        retryDelaysMs: List<Long> = listOf(1),
         block: suspend CoroutineScope.(Client) -> Unit,
     ) = runBlocking {
         withTimeout(10_000) {
@@ -42,7 +46,7 @@ class ClientTest {
                         serve(method, call.obj("params"), answer)
                     }
                 }
-            }, this, retryDelaysMs = listOf(1))
+            }, this, retryDelaysMs)
             try { block(client) } finally { client.close() }
         }
     }
@@ -73,6 +77,34 @@ class ClientTest {
         // How much comes at once varies, but not what comes of it.
         val possible = listOf(listOf("s1 7"), listOf("s1 8"), listOf("s2 1", "s1 8"), listOf("s2 1"), listOf("s1 9"))
         assertEquals(all, possible.filter { it in all })
+    }
+
+    @Test fun refreshes() {
+        var list = 0
+        test({ _, _, answer -> answer(""""result":{"sessions":[${session(++list)}]}""") }) { client ->
+            val seen = ArrayList<Long>()
+            val watching = launch { client.watchSessions().collect { seen += it.single().lastSeq } }
+            while (seen.isEmpty()) delay(1)
+            client.refresh()
+            client.refresh()
+            assertEquals(listOf(1L, 2L, 3L), seen)
+            watching.cancel()
+        }
+    }
+
+    @Test fun refreshingConnectsAtOnce() = test(null, null, { _, _, _ -> }, retryDelaysMs = listOf(60_000)) { client ->
+        client.state.first { it is Client.State.Offline }
+        assertEquals(Reason.UNREACHABLE, assertFailsWith<ConnectionException> { client.refresh() }.reason)
+        client.refresh()
+        assertTrue(client.state.first() is Client.State.Connected)
+    }
+
+    @Test fun refreshingFailsWithTheConnection() = test({ _, _, answer -> if (calls.size == 1) answer(""""result":{"sessions":[]}""") else hangUp() }) { client ->
+        val listed = CompletableDeferred<Unit>()
+        val watching = launch { client.watchSessions().collect { listed.complete(Unit) } }
+        listed.await()
+        assertFailsWith<ConnectionException> { client.refresh() }
+        watching.cancel()
     }
 
     @Test fun deletes() = test({ method, params, answer ->
