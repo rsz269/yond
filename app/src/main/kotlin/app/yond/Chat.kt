@@ -58,6 +58,7 @@ class Chat internal constructor(
     val running get() = conversation.running
     val plan: List<Step> get() = if (running) conversation.plan else emptyList()
     val title: String? get() = conversation.title
+    val terminal: Boolean get() = conversation.terminal
     val context: Context? get() = conversation.context
 
     /** What is left of the quota; empty until we know. */

@@ -18,6 +18,7 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
 
     private fun run(vararg args: String): Process = ProcessBuilder(File(backend, ".venv/bin/yondd").path, *args)
         .redirectError(File(home, "log")).apply {
+            environment()["HOME"] = home.path
             environment()["XDG_CONFIG_HOME"] = File(home, "config").path
             environment()["YOND_HOME"] = File(home, "data").path
             environment()["FAKE_AGENT_STATE"] = state.path
@@ -45,6 +46,12 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
     fun stop() {
         process?.destroyForcibly()?.waitFor(5, TimeUnit.SECONDS)
         process = null
+    }
+
+    /** Something that holds the lock by which agy in a terminal shows that it has the conversation open. */
+    fun terminal(id: String): Process {
+        val lock = File(home, ".gemini/antigravity-cli/presence/$id.lock").apply { parentFile!!.mkdirs() }
+        return ProcessBuilder("flock", lock.path, "cat").start()
     }
 
     fun link() = PairingLink.parse(run("pair", "--address", "127.0.0.1").inputStream.bufferedReader().readLines().first { it.startsWith("yond://") })!!

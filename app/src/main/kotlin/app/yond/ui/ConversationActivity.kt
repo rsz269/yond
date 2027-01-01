@@ -128,7 +128,7 @@ class ConversationActivity : Activity(), Chat.Listener {
         val cwd = intent.getStringExtra(EXTRA_CWD).orEmpty()
         title = clean(chat.title ?: intent.getStringExtra(EXTRA_TITLE) ?: getString(R.string.new_session))
         actionBar?.subtitle = connectionProblem(app.backend.state.value)
-            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else clean(cwd.trimEnd('/').substringAfterLast('/'))
+            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else if (chat.terminal) getString(R.string.status_terminal) else clean(cwd.trimEnd('/').substringAfterLast('/'))
         findViewById<TextView>(R.id.empty).let {
             it.visibility = if (chat.rows.isEmpty()) View.VISIBLE else View.GONE
             it.setText(if (chat.loading) R.string.loading else R.string.conversation_empty)

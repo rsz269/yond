@@ -17,6 +17,7 @@ data class Session(
     val folder: String? = null, // [cwd] from the folder that the agent is confined to, if it is; that one is ""
     val model: String? = null, // their names
     val thinking: String? = null,
+    val terminal: Boolean = false, // whether the agent also has it open in a terminal
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("sessionId", id)
@@ -30,6 +31,7 @@ data class Session(
             if (folder != null) put("folder", folder)
             if (model != null) put("model", model)
             if (thinking != null) put("thinking", thinking)
+            if (terminal) put("terminal", true)
         }
     }
 
@@ -48,6 +50,7 @@ data class Session(
                 folder = meta.text("folder"),
                 model = meta.text("model"),
                 thinking = meta.text("thinking"),
+                terminal = meta.text("terminal") == "true",
             )
         }
     }

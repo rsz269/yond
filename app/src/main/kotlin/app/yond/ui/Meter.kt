@@ -23,7 +23,7 @@ class Meter(context: Context, attributes: AttributeSet?) : TextView(context, att
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        bar(canvas, 100, R.color.code_border)
+        bar(canvas, 100, R.color.track)
         val percent = percent ?: return
         if (percent > 0) bar(canvas, percent.coerceAtMost(100), if (percent >= 95) R.color.removed else if (percent >= 80) R.color.warning else R.color.accent)
     }

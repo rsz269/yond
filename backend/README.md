@@ -72,7 +72,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | Method | |
 |---|---|
 | `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` |
-| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, `model` and `thinking` once known, and `folder`, which is `cwd` as seen from the folder the agent may use |
+| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions`, `terminal` if it is open in an `agy` in a terminal, `model` and `thinking` once known, and `folder`, which is `cwd` as seen from the folder the agent may use |
 | `session/new {cwd}` | Answers like subscribe. `cwd` can be relative to the folder the agent may use |
 | `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
 | `session/cancel {sessionId}` | |

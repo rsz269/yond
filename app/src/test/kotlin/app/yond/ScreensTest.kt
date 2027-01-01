@@ -147,9 +147,16 @@ class ScreensTest {
         until("the folder") { "project" in texts(sessions).lines() }
         assertTrue(daemon.home.path !in texts(sessions))
         picture(sessions, "sessions")
+        assertTrue("●" !in texts(sessions))
         tap(sessions, "A title")
+        val opening = follow(sessions)
+        val terminal = daemon.terminal(opening.getStringExtra("id")!!)
+        shows(sessions, "● Open in a terminal")
+        picture(sessions, "sessions")
+        terminal.outputStream.close()
+        until("the terminal to close") { "●" !in texts(sessions) }
         daemon.stop()
-        val again = start(ConversationActivity::class.java, follow(sessions))
+        val again = start(ConversationActivity::class.java, opening)
         shows(again, "All done.")
         until("offline") { "Cannot reach" in again.actionBar!!.subtitle }
     }

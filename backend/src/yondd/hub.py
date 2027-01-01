@@ -21,16 +21,18 @@ from .agent import Agent, AgentUnavailable
 from .rpc import RpcError
 from .sandbox import Sandbox, scope_sockets
 from .store import Store, now
+from .terminals import open_sessions
 
 log = logging.getLogger("yondd.hub")
 
 CONFIG_KEYS = ("models", "modes", "configOptions")
 USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
+TERMINALS_CHECK = 2.0  # seconds; only while a client is connected
 FORWARDED = {"session/set_mode", "session/set_model", "session/set_config_option"}
 
 
 class Hub:
-    def __init__(self, store: Store, command: list[str], *, sandbox: Sandbox | None = None, **agent_options):
+    def __init__(self, store: Store, command: list[str], *, sandbox: Sandbox | None = None, terminals: Callable[[], set[str]] = open_sessions, **agent_options):
         self.store = store
         self.sandbox = sandbox
         if sandbox:
@@ -44,6 +46,8 @@ class Hub:
         self._new_events: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._look_for_terminals = terminals
+        self._terminals: set[str] = set()  # the sessions open in one
         # The quota is asked for in a session of its own, which nobody gets to see.
         self._usage_session: str | None = store.get_meta("usage_session")
         self._usage_generation = -1  # of the agent that has it open
@@ -58,9 +62,11 @@ class Hub:
                 store.update_session(session["id"], open_turns=0)
 
     async def run(self) -> None:
+        watching = asyncio.create_task(self._watch_terminals())
         try:
             await self.agent.run()
         finally:
+            watching.cancel()
             # The agent is gone, so the turns end now; let them write that down.
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
@@ -80,6 +86,7 @@ class Hub:
                 "lastSeq": self.store.last_seq(id),
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
+                **({"terminal": True} if id in self._terminals else {}),
                 **({"model": model} if model else {}),
                 **({"thinking": thinking} if thinking else {}),
                 **({"folder": self.sandbox.name(session["cwd"])} if self.sandbox and self._allows(session["cwd"]) else {}),
@@ -91,6 +98,7 @@ class Hub:
         All sessions where the agent can work, including those started outside yond. Answers from memory if the agent
         is down.
         """
+        self._check_terminals()
         if self.agent.ready:
             try:
                 cursor = None
@@ -244,6 +252,18 @@ class Hub:
         self._changed(id)
 
     # Internals
+
+    async def _watch_terminals(self) -> None:
+        while True:
+            await asyncio.sleep(TERMINALS_CHECK)
+            if self.listeners:
+                self._check_terminals()
+
+    def _check_terminals(self) -> None:
+        before, self._terminals = self._terminals, self._look_for_terminals()
+        for id in before ^ self._terminals:
+            if self.store.session(id):
+                self._changed(id)
 
     def _require(self, id: str):
         if session := self.store.session(id):

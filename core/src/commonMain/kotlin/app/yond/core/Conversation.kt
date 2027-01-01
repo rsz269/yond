@@ -95,6 +95,10 @@ class Conversation(cwd: String? = null) {
     var thinking: String? = null
         private set
 
+    /** Whether it is also open in a terminal. */
+    var terminal = false
+        private set
+
     /** The folder the agent works in. */
     var cwd: String? = cwd
         private set
@@ -152,6 +156,7 @@ class Conversation(cwd: String? = null) {
                 title = update.session.title
                 model = update.session.model
                 thinking = update.session.thinking
+                terminal = update.session.terminal
                 if (cwd != update.session.cwd) touch(0)
                 cwd = update.session.cwd
                 if (update.session.running) running = true

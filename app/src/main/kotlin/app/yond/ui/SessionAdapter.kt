@@ -41,10 +41,20 @@ class SessionAdapter(private val onOpen: (Session) -> Unit, private val onHold: 
             val status = when {
                 session.pendingPermissions > 0 -> R.string.status_asks
                 session.running -> R.string.status_running
+                session.terminal -> R.string.status_terminal
                 else -> null
             }
-            activity.text = listOfNotNull(status?.let(context::getString), age(session.updatedAt)).joinToString(" · ")
-            activity.setTextColor(context.getColor(if (status == R.string.status_asks) R.color.warning else if (status != null) R.color.accent else R.color.dim))
+            activity.text = listOfNotNull(status?.let { "● " + context.getString(it) }, age(session.updatedAt)).joinToString(" · ")
+            activity.setTextColor(
+                context.getColor(
+                    when (status) {
+                        R.string.status_asks -> R.color.warning
+                        R.string.status_running -> R.color.accent
+                        R.string.status_terminal -> R.color.added
+                        else -> R.color.dim
+                    },
+                ),
+            )
         }
 
         private fun age(time: String): CharSequence? = try {
