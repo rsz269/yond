@@ -9,6 +9,7 @@ An event is an ACP session/update, or one of our own:
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -16,14 +17,15 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Coroutine
+from pathlib import Path
 
-from . import rpc, usage
+from . import pictures, rpc, usage
 from .agent import Agent, AgentUnavailable
 from .diffs import compact
 from .rpc import RpcError
 from .sandbox import Sandbox, scope_sockets
 from .store import Store, now
-from .terminals import fingerprint, open_sessions
+from .terminals import agent_folder, fingerprint, open_sessions
 
 log = logging.getLogger("yondd.hub")
 
@@ -68,6 +70,7 @@ class Hub:
         self._usage: dict[str, list[dict]] = {}
         self._usage_until = 0.0
         self._usage_lock = asyncio.Lock()
+        self._decoders = asyncio.Semaphore(2)  # large pictures take much memory
         self._compact_stored()
         # Turns that were running when the daemon last stopped.
         for session in store.sessions():
@@ -260,6 +263,26 @@ class Hub:
         self._changed(id)
         return answer
 
+    async def picture(self, id: str, *, path: str | None = None, blob: str | None = None, height: int | None = None) -> dict:
+        """One of the session's own pictures, or a file, if it is where the agent may work or we are told to show from."""
+        session = self._require(id)
+        self._require_allowed(session["cwd"])
+        data = self.store.blob(id, blob) if blob else None
+        if blob and data is None:
+            raise pictures.NoPicture("The picture is no longer there.")
+        if height is not None:
+            height = int(height)
+        box = self.sandbox
+        folders = [*([box.root, *box.pictures] if box else [Path(session["cwd"])]), *agent_folder(id)]
+
+        def work() -> tuple[str, bytes]:
+            found = data if data is not None else pictures.read(str(path), session["cwd"], folders, box.tmp if box else None)
+            return pictures.prepare(found, height)
+
+        async with self._decoders:
+            mime_type, result = await asyncio.to_thread(work)
+        return {"mimeType": mime_type, "data": base64.b64encode(result).decode()}
+
     def answer_permission(self, id: str, request_id: str, option_id: str) -> None:
         owner, options, future = self._permissions.get(request_id, (None, [], None))
         if owner != id or future is None or future.done():
@@ -374,7 +397,8 @@ class Hub:
             else:
                 answer = await self.agent.request("session/load", self._params(session), timeout=300)  # replays every update
                 self._loaded[id] = (self.agent.generation, mark)
-            self.store.replace_events(id, self._importing[id])
+            known = [json.loads(event["data"]) for event in self.store.events(id, 0, -1)]
+            self.store.replace_events(id, pictures.carry_over(known, self._importing[id]))
         except TimeoutError:
             raise AgentUnavailable("The agent took too long to load the conversation.") from None
         finally:
@@ -419,7 +443,7 @@ class Hub:
             case "available_commands_update":
                 pass  # long, repeated on every load, and no client shows them yet
             case _ if id in self._importing:
-                self._importing[id].append(compact(update))
+                self._importing[id].append(self._slim(id, update))
             case _ if session["imported"]:
                 self._append(id, update)
 
@@ -451,8 +475,11 @@ class Hub:
             if owner == id and not future.done():
                 future.set_result({"outcome": "cancelled"})
 
+    def _slim(self, id: str, update: dict) -> dict:
+        return pictures.detach(compact(update), lambda blob, data: self.store.add_blob(id, blob, data))
+
     def _append(self, id: str, update: dict) -> None:
-        self.store.append(id, compact(update))
+        self.store.append(id, self._slim(id, update))
         self._wake(id)
 
     def _wake(self, id: str) -> None:

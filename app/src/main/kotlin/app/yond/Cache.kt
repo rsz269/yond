@@ -40,9 +40,28 @@ class Cache(private val folder: File) {
 
     fun history(id: String) = History(file(id))
 
-    fun delete(id: String) { file(id).delete() }
+    /** What [savePicture] has kept of a conversation's pictures. */
+    fun picture(id: String, name: String): ByteArray? = try {
+        File(pictures(id), name).readBytes()
+    } catch (_: IOException) {
+        null
+    }
+
+    fun savePicture(id: String, name: String, data: ByteArray) {
+        val file = File(pictures(id).apply { mkdirs() }, name)
+        val new = File(file.path + ".new")
+        new.writeBytes(data)
+        if (!new.renameTo(file)) throw IOException("cannot replace $file")
+    }
+
+    fun delete(id: String) {
+        file(id).delete()
+        pictures(id).deleteRecursively()
+    }
 
     fun deleteAll() { folder.deleteRecursively() }
+
+    private fun pictures(id: String) = File(file(id).path.removeSuffix(".jsonl") + ".pictures")
 
     /** Ids come from elsewhere, and must not lead to other folders. */
     private fun file(id: String): File {

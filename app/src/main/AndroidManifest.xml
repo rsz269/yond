@@ -41,6 +41,13 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.PictureActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:parentActivityName=".ui.ConversationActivity"
+            android:theme="@style/Theme.Yond.Picture" />
+
+        <activity
             android:name=".ui.PairActivity"
             android:exported="true"
             android:label="@string/pair_title"

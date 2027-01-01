@@ -65,7 +65,9 @@ def test_what_it_can_change(home):
     assert not (home.project / "a").exists()
     assert (home.path / ".gemini/config/mcp.json").exists()  # which an agy outside would use
     assert not (home.path / ".cache").exists()
-    assert home.run("cat ~/.cache/x; ls /tmp/x").startswith("kept\nls: cannot access")
+    assert home.run("cat ~/.cache/x /tmp/x") == "kept\nx\n"  # also after the agent has restarted
+    home.load().clear_tmp()
+    assert "No such file" in home.run("cat /tmp/x")
     for protected in ("/usr/bin/x", "/etc/hosts", "~/.gemini/config/evil"):
         assert home.run(f"echo >> {protected}").endswith(("Read-only file system\n", "Permission denied\n")), protected
 
@@ -124,6 +126,8 @@ def test_sockets_without_a_file(home):
         ('root = "~/prj"\nread_only = ["~/sneaky"]', "yondd's own files"),
         ('root = "~/prj"\nread_only = "~/tools"', "a list"),
         ('root = "~/prj"\nreadonly = []', "unknown setting: readonly"),
+        ('root = "~/prj"\npictures = ["~/.local"]', "yondd's own files"),
+        ('root = "~/prj"\npictures = "~/tools"', "a list"),
         ("root = ", "config.toml"),
     ],
 )

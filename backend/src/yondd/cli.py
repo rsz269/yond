@@ -66,6 +66,7 @@ async def serve(args) -> None:
         log.warning("the agent runs without a sandbox, and can use all that you can")
     else:
         sandbox = Sandbox.load(config_file(), home())
+        sandbox.clear_tmp()
         sandbox.check()
         log.info("the agent may use %s", sandbox.root)
     store = open_store()

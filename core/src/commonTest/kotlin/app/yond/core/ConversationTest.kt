@@ -30,6 +30,33 @@ class ConversationTest {
         assertEquals(listOf(listOf(11, 11, 12), listOf(51, 51, 52)), diffs[0].hunks().map { hunk -> hunk.map { it.number } })
     }
 
+    @Test fun picturesInMessages() {
+        fun image(blob: String) = add("""{"sessionUpdate":"user_message_chunk","messageId":"m","content":{"type":"image","mimeType":"image/png","_meta":{"blob":"$blob"}}}""")
+        say("look", "m", "user_message")
+        image("1")
+        image("2")
+        val message = item<Message>(0)
+        assertEquals(listOf("look", "1", "2"), listOf(message.text) + message.pictures.map { it.blob })
+        assertEquals(1, conversation.items.size)
+    }
+
+    @Test fun picturesOfTools() {
+        fun call(id: String, more: String) = add("""{"sessionUpdate":"tool_call","toolCallId":"$id","status":"completed"$more}""")
+        call("a", ""","locations":[{"path":"/p/x.PNG"},{"path":"/p/x.PNG"},{"path":"/p/x.kt"},{"path":"png"}]""")
+        assertEquals(listOf(Picture(path = "/p/x.PNG", occasion = "a")), item<ToolCall>(0).pictures)
+        call("b", ""","locations":[{"path":"/p/x.png"}],"content":[{"type":"content","content":{"type":"image","_meta":{"blob":"1"}}}]""")
+        assertEquals(listOf(Picture(blob = "1")), item<ToolCall>(1).pictures)
+        call("b", "") // says nothing new
+        assertEquals(1, item<ToolCall>(1).pictures.size)
+    }
+
+    @Test fun linkedPictures() {
+        say("[a](file:///p/a%20%C4%85.png) ![](b/c.jpg) [a](file:///p/a%20%C4%85.png) | [d](https://x.org/d.png) [e](//x.org/e.png) [f](f.kt) `g.png` [h](50%.png)")
+        val message = item<Message>(0)
+        assertEquals(listOf("/p/a ą.png", "b/c.jpg", "50%.png"), Picture.linked(message.blocks, message).map { it.path })
+        assertEquals("a ą.png", Picture.linked(message.blocks, message)[0].name)
+    }
+
     @Test fun startsOverInTheMiddle() {
         val conversation = Conversation("/p")
         fun add(seq: Long, json: String) = conversation.apply(Update.Event(seq, Json.parseToJsonElement(json).jsonObject))
@@ -50,9 +77,9 @@ class ConversationTest {
         add("""{"sessionUpdate":"usage_update","used":1}""")
         say("c")
         say("d", "step-2")
-        add("""{"sessionUpdate":"user_message_chunk","messageId":"m2","content":{"type":"image","data":"x"}}""")
+        add("""{"sessionUpdate":"user_message_chunk","messageId":"m2","content":{"type":"audio","data":"x"}}""")
         assertEquals(
-            listOf("USER do it", "THOUGHT hm", "AGENT abc", "AGENT d", "USER [image]"),
+            listOf("USER do it", "THOUGHT hm", "AGENT abc", "AGENT d", "USER [audio]"),
             conversation.items.map { it as Message; "${it.role} ${it.text}" },
         )
         assertTrue(conversation.has("m1") && conversation.has("m2"))

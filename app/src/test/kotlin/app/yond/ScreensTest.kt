@@ -2,11 +2,17 @@ package app.yond
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -14,8 +20,14 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import app.yond.ui.ConversationActivity
 import app.yond.ui.PairActivity
+import app.yond.ui.PictureActivity
 import app.yond.ui.SessionsActivity
+import app.yond.ui.Thumbnail
+import app.yond.ui.ZoomView
+import app.yond.ui.decodePicture
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,6 +41,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 
 /** The screens, as Android itself lays them out and draws them, with the real daemon behind. Pictures go to build/screens. */
 @RunWith(RobolectricTestRunner::class)
@@ -247,6 +260,78 @@ class ScreensTest {
         val again = start(ConversationActivity::class.java, conversation.intent.putExtra("id", "s1"))
         shows(again, "you said three")
         for (text in listOf("you said hello", "answer to one", "answer to two")) assertEquals(text, 2, texts(again).split(text).size)
+    }
+
+    private fun paint(width: Int, height: Int, color: Int, format: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).run {
+            drawColor(color)
+            drawCircle(width / 2f, height / 2f, minOf(width, height) / 3f, Paint().apply { this.color = Color.WHITE })
+        }
+        return ByteArrayOutputStream().also { bitmap.compress(format, 90, it) }.toByteArray()
+    }
+    private fun thumbnails(activity: Activity, parent: Int) =
+        views(activity.window.decorView).filterIsInstance<Thumbnail>().filter { (it.parent as View).id == parent }
+
+    @Test fun pictures() {
+        daemon.start()
+        File(daemon.project, "shot.png").writeBytes(paint(540, 1200, Color.rgb(40, 90, 160)))
+        File(daemon.project, "a wide.png").writeBytes(paint(1600, 900, Color.rgb(160, 90, 40)))
+        pairByLink()
+        val conversation = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path))
+
+        conversation.findViewById<View>(R.id.attach).performClick()
+        val choosing = shadowOf(conversation).nextStartedActivityForResult
+        assertEquals(MediaStore.ACTION_PICK_IMAGES, choosing.intent.action)
+        val chosen = listOf(paint(3000, 1500, Color.RED), paint(300, 600, Color.TRANSPARENT), "no picture".toByteArray()).mapIndexed { i, data ->
+            Uri.parse("content://pictures/$i").also { shadowOf(conversation.contentResolver).registerInputStream(it, data.inputStream()) }
+        }
+        val clip = ClipData.newRawUri(null, chosen[0]).apply { chosen.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        shadowOf(conversation).receiveResult(choosing.intent, Activity.RESULT_OK, Intent().apply { clipData = clip })
+        until("the attached") { thumbnails(conversation, R.id.attached).count { it.isLoaded } == 2 }
+        until("the complaint") { ShadowToast.getTextOfLatestToast() == "This picture cannot be read." }
+        picture(conversation, "attached")
+        thumbnails(conversation, R.id.attached)[1].performClick()
+        until("one to go") { thumbnails(conversation, R.id.attached).size == 1 }
+        conversation.findViewById<View>(R.id.send).performClick() // without text
+        shows(conversation, "you said  +1")
+        until("what was sent") { thumbnails(conversation, R.id.pictures).count { it.isLoaded } == 1 }
+        assertEquals(0, thumbnails(conversation, R.id.attached).size)
+
+        type(conversation, "look")
+        shows(conversation, "gone.png\nnot available")
+        until("the pictures") { thumbnails(conversation, R.id.pictures).count { it.isLoaded } == 3 }
+        until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
+        picture(conversation, "pictures")
+        val (sent, tall, wide) = thumbnails(conversation, R.id.pictures)
+        for ((view, ratio) in listOf(sent to 2f, wide to 16f / 9)) assertEquals(ratio, view.width.toFloat() / view.height, 0.02f)
+        assertTrue(tall.width < tall.height)
+
+        for ((thumbnail, width) in listOf(wide to 1600, sent to 2400)) { // which was 3000
+            thumbnail.performClick()
+            val whole = start(PictureActivity::class.java, follow(conversation))
+            val view = whole.findViewById<ZoomView>(R.id.picture)
+            until("the whole picture") { (view.drawable as? BitmapDrawable)?.bitmap?.width == width && "Loading" !in texts(whole) }
+            view.zoom(4f, 0f, 400f)
+            picture(whole, "picture-$width")
+            assertEquals(4f, view.zoom)
+            val at = FloatArray(9).also { view.imageMatrix.getValues(it) }
+            assertEquals(0f, at[Matrix.MTRANS_X], 0.01f)
+            view.zoom(0.1f, 50f, 50f)
+            assertEquals(1f, view.zoom)
+            if (width == 1600) assertTrue("a wide.png" in texts(whole))
+            open.last().pause().stop().destroy()
+            open.removeAt(open.lastIndex)
+            open.last().restart().start().resume()
+        }
+    }
+
+    @Test fun picturesOfAllKinds() {
+        assertEquals(2400 to 1200, decodePicture(paint(3000, 1500, Color.RED), 2400).let { it.width to it.height })
+        for (format in listOf(Bitmap.CompressFormat.PNG, Bitmap.CompressFormat.JPEG, Bitmap.CompressFormat.WEBP_LOSSY)) {
+            assertEquals(300 to 600, decodePicture(paint(300, 600, Color.RED, format), 2400).let { it.width to it.height })
+        }
+        for (data in listOf("", "no picture")) assertTrue(runCatching { decodePicture(data.toByteArray(), 100) }.exceptionOrNull() is IOException)
     }
 
     @Test fun icon() {

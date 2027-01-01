@@ -204,13 +204,40 @@
             android:textColor="@color/accent" />
     </LinearLayout>
 
+    <HorizontalScrollView
+        android:id="@+id/attached_strip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:paddingStart="20dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="12dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/attached"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="bottom"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
+        android:paddingStart="8dp"
+        android:paddingEnd="16dp"
         android:paddingBottom="8dp">
+
+        <ImageButton
+            android:id="@+id/attach"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/attach"
+            android:src="@drawable/picture" />
 
         <EditText
             android:id="@+id/input"

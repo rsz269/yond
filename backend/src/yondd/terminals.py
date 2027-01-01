@@ -7,6 +7,7 @@ may go on with it at a time, and whoever does so next has to read it anew, in a 
 
 import hashlib
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -41,3 +42,8 @@ def fingerprint(id: str, conversations: Path = CONVERSATIONS) -> str | None:
     except sqlite3.Error:  # another version's
         return None
     return f"{count}:{hashlib.sha256(repr(last).encode()).hexdigest()[:16]}" if last else None
+
+
+def agent_folder(id: str) -> list[Path]:
+    """Where `agy` keeps the pictures of this session that it gets or makes."""
+    return [AGY / "brain" / id] if re.fullmatch(r"[A-Za-z0-9-]+", id) else []

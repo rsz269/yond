@@ -1,12 +1,17 @@
 package app.yond
 
+import app.yond.core.Attachment
 import app.yond.core.Block
 import app.yond.core.Client
 import app.yond.core.ConnectionException
 import app.yond.core.RpcException
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.File
+import javax.imageio.ImageIO
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -51,6 +56,7 @@ class BackendTest {
             is Row.Said -> (it.block as Block.Paragraph).text.text
             is Row.Call -> "* ${it.title} ${it.result}".trimEnd()
             is Row.Note -> "- ${it.text}"
+            is Row.Pictures -> "# " + it.pictures.joinToString { picture -> picture.path?.substringAfterLast('/') ?: "blob" } + if (it.sending) " …" else ""
         }
     }
     private val path get() = daemon.project.path
@@ -88,6 +94,56 @@ class BackendTest {
             backend.setWanted(true)
             val chat = backend.chat(id, path)
             until("everything") { chat.texts() == listOf("> hello", "you said hello", "> again", "you said again") }
+        }
+    }
+
+    @Test fun pictures() {
+        fun png(color: Int) = ByteArrayOutputStream().also { ImageIO.write(BufferedImage(900, 600, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, color) }, "png", it) }.toByteArray()
+        daemon.start()
+        val shot = File(daemon.project, "shot.png").apply { writeBytes(png(1)) }
+        var id = ""
+        app(pair = true) { backend ->
+            backend.setWanted(true)
+            val chat = backend.chat(null, path)
+            val sent = Attached(Attachment("image/png", png(2)))
+            chat.attach(sent)
+            chat.attach(sent) // once is enough
+            chat.attach(Attached(Attachment("image/png", png(3))))
+            chat.detach(chat.attached.last())
+            assertEquals(listOf(sent), chat.attached)
+            chat.send("hello")
+            assertEquals(listOf("> hello …", "# blob …"), chat.texts())
+            assertEquals(emptyList<Attached>(), chat.attached)
+            until("the answer") { chat.texts() == listOf("> hello", "# blob", "you said hello +1") && !chat.running }
+            id = chat.id!!
+            assertEquals(sent.picture, (chat.rows[1] as Row.Pictures).pictures.single())
+            assertTrue(backend.picture(id, sent.picture).contentEquals(sent.data.data))
+
+            chat.send("look")
+            until("the pictures") { !chat.running && chat.texts().last() == "Done." }
+            assertEquals(listOf("> look", "* shot.png", "# shot.png", "See the wide one and one that is gone.", "# a wide.png, gone.png", "Done."), chat.texts().drop(3))
+            val picture = (chat.rows[5] as Row.Pictures).pictures.single()
+            val small = backend.thumbnail(id, picture)
+            assertTrue(backend.picture(id, picture).contentEquals(shot.readBytes()))
+            assertEquals("RIFF", String(small, 0, 4)) // WebP
+            shot.delete()
+            assertTrue(small.contentEquals(backend.thumbnail(id, picture))) // it was there when we first looked
+            val gone = (chat.rows[7] as Row.Pictures).pictures.last()
+            for (missing in listOf(picture, gone)) assertEquals("The picture is no longer there.", runCatching { backend.picture(id, missing) }.exceptionOrNull()?.message)
+
+            // One that waits goes on with the next connection.
+            val blob = (chat.rows[1] as Row.Pictures).pictures.single()
+            backend.setWanted(false)
+            until("the connection to end") { backend.client.value == null }
+            val waiting = async { backend.thumbnail(id, blob) }
+            delay(50)
+            assertFalse(waiting.isCompleted)
+            backend.setWanted(true)
+            assertTrue(waiting.await().isNotEmpty())
+            val files = File(temporary.root, backend.server.value!!.id).walk().filter { it.parentFile!!.name.endsWith(".pictures") }
+            assertEquals(2, files.count())
+            backend.delete(id)
+            until("the files to go") { files.none() }
         }
     }
 

@@ -67,7 +67,7 @@ class Client:
             answer = rpc.result(id, await self._call(message["method"], message.get("params") or {}))
         except RpcError as exc:
             answer = rpc.error(id, exc)
-        except (KeyError, TypeError, AttributeError) as exc:
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             log.warning("bad %s request: %r", message["method"], exc)
             answer = rpc.error(id, RpcError(rpc.INVALID_PARAMS, "Missing or malformed parameters."))
         except TimeoutError:
@@ -108,6 +108,11 @@ class Client:
                 return {}
             case "_yond/usage":
                 return {"limits": await hub.usage(params["sessionId"])}
+            case "_yond/picture":
+                path, blob = params.get("path"), params.get("blob")
+                if not path and not blob:
+                    raise KeyError("path")
+                return await hub.picture(params["sessionId"], path=path, blob=blob, height=params.get("height"))
             case "_yond/session/delete":
                 await hub.delete(params["sessionId"])
                 return {}

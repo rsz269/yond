@@ -53,7 +53,16 @@ USAGE = """### Session
   - Five Hour Limit Remaining: 100%"""
 
 
-def turn(id, session, text):
+def described(prompt):
+    """The text, and how many pictures came with it."""
+    pictures = [block for block in prompt if block["type"] == "image"]
+    for block in pictures:
+        assert block["mimeType"].startswith("image/") and len(block["data"]) > 20
+    return "".join(block.get("text", "") for block in prompt), len(pictures)
+
+
+def turn(id, session, said):
+    text, pictures = said  # like agy, we do not repeat pictures later
     state["sessions"][session]["history"].append(["user_message_chunk", text])
     save()
     reason = "end_turn"
@@ -97,8 +106,13 @@ def turn(id, session, text):
         diff = {"type": "diff", "path": "/p/app/src/main/kotlin/app/yond/ui/ConversationActivity.kt", "oldText": "one\n", "newText": "2\n"}
         update(session, sessionUpdate="tool_call", toolCallId="t5", title="File", kind="edit", status="completed", content=[diff])
         say(session, "All done.")
+    elif text == "look":  # what agy sends for pictures
+        folder = state["sessions"][session]["cwd"]
+        call = {"toolCallId": "t6", "name": "read_file", "title": "shot.png", "kind": "read", "locations": [{"path": f"{folder}/shot.png"}]}
+        update(session, sessionUpdate="tool_call", status="completed", **call)
+        say(session, f"See [the wide one](file://{folder}/a%20wide.png) and [one that is gone]({folder}/gone.png).\n\nDone.")
     else:
-        for word in ("you ", "said ", text):
+        for word in ("you ", "said ", text + (f" +{pictures}" if pictures else "")):
             say(session, word)
     send(id=id, result={"stopReason": reason})
 
@@ -138,7 +152,7 @@ for line in sys.stdin:
             update(session, sessionUpdate="session_info_update", title=state["sessions"][session]["title"])
             time.sleep(0.1)
         send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}, "configOptions": OPTIONS})
-    elif method == "session/prompt" and params["prompt"][0]["text"] == "/usage":
+    elif method == "session/prompt" and params["prompt"][0].get("text") == "/usage":
         state["usages"] = state.get("usages", 0) + 1
         save()
         say(session, USAGE.replace("ZONE", time.tzname[0]), record=False)
@@ -146,7 +160,7 @@ for line in sys.stdin:
     elif method == "session/prompt":
         state["sessions"][session]["title"] = "A title"
         update(session, sessionUpdate="session_info_update", title="A title")
-        threading.Thread(target=turn, args=(id, session, params["prompt"][0]["text"]), daemon=True).start()
+        threading.Thread(target=turn, args=(id, session, described(params["prompt"])), daemon=True).start()
     elif method == "session/cancel":
         cancelled.set()
     else:

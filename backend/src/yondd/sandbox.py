@@ -49,6 +49,7 @@ class Sandbox:
     private: Path  # the home folder that the agent sees, for caches and the like
     read_only: tuple[Path, ...] = ()
     docker: bool = False
+    pictures: tuple[Path, ...] = ()  # where else the daemon may show pictures from; the agent gets nothing from it
 
     @classmethod
     def load(cls, file: Path, data: Path) -> Sandbox:
@@ -59,27 +60,39 @@ class Sandbox:
             raise ConfigError(f"Say in {file} which folder the agent may use. For example:\n\n{EXAMPLE}") from None
         except (OSError, ValueError) as exc:
             raise ConfigError(f"{file}: {exc}") from None
-        if unknown := config.keys() - {"root", "read_only", "docker"}:
+        if unknown := config.keys() - {"root", "read_only", "docker", "pictures"}:
             raise ConfigError(f"{file}: unknown setting: {', '.join(sorted(unknown))}")
-        root, read_only, docker = config.get("root"), config.get("read_only", []), config.get("docker", False)
-        if not isinstance(root, str) or not isinstance(docker, bool) or not isinstance(read_only, list) or not all(isinstance(p, str) for p in read_only):
-            raise ConfigError(f"{file}: `root` has to be a folder, `read_only` a list of files and folders, and `docker` true or false")
+        root, docker = config.get("root"), config.get("docker", False)
+        read_only, pictures = config.get("read_only", []), config.get("pictures", [])
+        lists = isinstance(read_only, list) and isinstance(pictures, list) and all(isinstance(path, str) for path in (*read_only, *pictures))
+        if not isinstance(root, str) or not isinstance(docker, bool) or not lists:
+            raise ConfigError(f"{file}: `root` has to be a folder, `read_only` and `pictures` a list of them, and `docker` true or false")
 
         home = Path.home()
         secrets = [data, file.parent]
         paths = []
-        for name in (root, *read_only):
+        for name in (root, *read_only, *pictures):
             path = Path(os.path.normpath(Path(name).expanduser()))
             if not path.is_absolute():
                 raise ConfigError(f"{file}: {name} has to start with / or ~/")
             if not path.exists():
                 raise ConfigError(f"{file}: {name} does not exist")
             if any(_overlap(path, secret) for secret in secrets):
-                raise ConfigError(f"{file}: {name} would let the agent into yondd's own files")
+                raise ConfigError(f"{file}: {name} would give access to yondd's own files")
             paths.append(path)
         if not paths[0].is_dir() or home.is_relative_to(paths[0]) or any(_overlap(paths[0], home / state) for state in AGENT_STATE):
             raise ConfigError(f"{file}: `root` has to be a folder within your home folder or elsewhere, such as ~/projects")
-        return cls(paths[0], data / "agent-home", tuple(paths[1:]), docker)
+        shown = len(paths) - len(pictures)
+        return cls(paths[0], data / "agent-home", tuple(paths[1:shown]), docker, tuple(paths[shown:]))
+
+    @property
+    def tmp(self) -> Path:
+        """What the agent sees as /tmp. Outside, so that we can show the pictures it leaves there."""
+        return self.private.with_name("agent-tmp")
+
+    def clear_tmp(self) -> None:
+        """For when no agent runs."""
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def allows(self, cwd: str) -> bool:
         """Whether the agent can work in this folder."""
@@ -100,7 +113,8 @@ class Sandbox:
         if not program:
             raise ConfigError(f"There is no {agent[0]}")
         home = Path.home()
-        self.private.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for folder in (self.private, self.tmp):
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
 
         args = [bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--die-with-parent"]
         args += ["--ro-bind", "/usr", "/usr"]
@@ -112,7 +126,7 @@ class Sandbox:
                 args += ["--ro-bind", str(source), str(source)]
         for source in [Path("/etc", name) for name in ETC] + sorted(Path("/etc").glob("java*")):
             args += ["--ro-bind-try", str(source), str(source)]
-        args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--dir", "/run"]
+        args += ["--proc", "/proc", "--dev", "/dev", "--bind", str(self.tmp), "/tmp", "--tmpfs", "/var/tmp", "--dir", "/run"]
 
         args += ["--bind", str(self.private), str(home)]
         for state in AGENT_STATE:

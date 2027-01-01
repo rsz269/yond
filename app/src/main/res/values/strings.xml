@@ -28,6 +28,12 @@
     <string name="conversation_empty">What should the agent do?</string>
     <string name="message_hint">Message</string>
     <string name="send">Send</string>
+    <string name="attach">Attach pictures</string>
+    <string name="remove_picture">Attached picture. Tap to remove it.</string>
+    <string name="picture">Picture</string>
+    <string name="picture_gone">%1$s\nnot available</string>
+    <string name="picture_broken">This picture cannot be read.</string>
+    <string name="no_picker">There is no app to choose pictures with.</string>
     <string name="stop">Stop</string>
     <string name="copied">Copied</string>
     <string name="usage_context">Context</string>

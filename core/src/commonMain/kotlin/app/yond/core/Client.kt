@@ -1,6 +1,7 @@
 package app.yond.core
 
 import app.yond.core.ConnectionException.Reason
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -188,17 +189,39 @@ class Client(
      * An [RpcException] means that it did not arrive. What comes of it is told to followers, with [messageId],
      * a new unique one.
      */
-    suspend fun send(id: String, text: String, messageId: String) {
+    suspend fun send(id: String, text: String, messageId: String, pictures: List<Attachment> = emptyList()) {
         val params = params(id) {
             put("messageId", messageId) // the daemon ignores what it already has, so we can repeat it
             putJsonArray("prompt") {
-                addJsonObject {
+                if (text.isNotEmpty() || pictures.isEmpty()) addJsonObject {
                     put("type", "text")
                     put("text", text)
+                }
+                for (picture in pictures) addJsonObject {
+                    put("type", "image")
+                    put("mimeType", picture.mimeType)
+                    put("data", Base64.encode(picture.data))
                 }
             }
         }
         persistently { it.call("session/prompt", params) }
+    }
+
+    /**
+     * The file of a picture in the conversation, or with [height] a small version of it, that high at most. Takes as
+     * long as it takes to get a connection. An [RpcException] tells why there is none.
+     */
+    suspend fun picture(id: String, picture: Picture, height: Int? = null): ByteArray {
+        val params = params(id) {
+            if (picture.blob != null) put("blob", picture.blob) else put("path", picture.path)
+            if (height != null) put("height", height)
+        }
+        val answer = persistently { it.call("_yond/picture", params) }
+        return try {
+            Base64.decode(answer.text("data").orEmpty())
+        } catch (e: IllegalArgumentException) {
+            throw ConnectionException(Reason.PROTOCOL, "unexpected answer", e)
+        }
     }
 
     /** Stops what the agent is doing. */
@@ -296,7 +319,7 @@ class Client(
         return found.socket ?: throw ConnectionException((found.state as State.Offline).reason)
     }
 
-    private suspend fun persistently(call: suspend (RpcSocket) -> Unit) {
+    private suspend fun <T> persistently(call: suspend (RpcSocket) -> T): T {
         var socket: RpcSocket? = null
         while (true) {
             socket = socket(otherThan = socket)

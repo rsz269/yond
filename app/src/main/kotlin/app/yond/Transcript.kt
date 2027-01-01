@@ -6,6 +6,7 @@ import app.yond.core.Diff
 import app.yond.core.Ending
 import app.yond.core.Message
 import app.yond.core.Permission
+import app.yond.core.Picture
 import app.yond.core.ToolCall
 import app.yond.core.clean
 
@@ -23,6 +24,9 @@ sealed interface Row {
         enum class State { GOING, DONE, FAILED }
     }
 
+    /** Side by side. If [mine], the user has sent them. */
+    data class Pictures(val pictures: List<Picture>, val mine: Boolean = false, val sending: Boolean = false) : Row
+
     /** Something that happened. */
     data class Note(val text: String, val kind: Kind) : Row {
         enum class Kind { ALLOWED, REFUSED, STOPPED, ERROR }
@@ -32,6 +36,9 @@ sealed interface Row {
 data class Line(val text: String, val kind: Kind) {
     enum class Kind { PLAIN, DIM, ADDED, REMOVED }
 }
+
+/** A message that is on its way. */
+data class Draft(val text: String, val pictures: List<Picture> = emptyList())
 
 /** All that the user should know before they answer. */
 class Question(val title: String, val command: String?, val lines: List<Line>)
@@ -48,7 +55,7 @@ class Transcript(private val conversation: Conversation) {
 
     val rows: List<Row> get() = list
 
-    fun update(outgoing: List<String>): Change? = rebuild(conversation.takeChanged(), outgoing.map { Row.User(clean(it), sending = true) })
+    fun update(outgoing: List<Draft>): Change? = rebuild(conversation.takeChanged(), outgoing.flatMap { mine(it.text, it.pictures, sending = true) })
 
     fun toggle(item: Int): Change? {
         if (!expanded.remove(item)) expanded += item
@@ -80,9 +87,9 @@ class Transcript(private val conversation: Conversation) {
 
     private fun rows(index: Int): List<Row> = when (val item = conversation.items[index]) {
         is Message ->
-            if (item.role == Message.Role.USER) listOf(Row.User(clean(item.text).trim('\n'), sending = false)).filter { it.text.isNotBlank() }
-            else item.blocks.flatMap(::split).map { Row.Said(it, item.role == Message.Role.THOUGHT) }
-        is ToolCall -> listOf(call(index, item))
+            if (item.role == Message.Role.USER) mine(item.text, item.pictures, sending = false)
+            else said(item)
+        is ToolCall -> listOf(call(index, item)) + pictures(if (item.status == ToolCall.Status.DONE) item.pictures else emptyList())
         is Permission -> listOfNotNull(answer(item))
         is Ending -> listOf(
             when (item.reason) {
@@ -91,6 +98,22 @@ class Transcript(private val conversation: Conversation) {
                 else -> Row.Note(clean("The agent stopped: ${item.error ?: item.reason.replace('_', ' ')}"), Row.Note.Kind.ERROR)
             },
         )
+    }
+
+    private fun mine(text: String, pictures: List<Picture>, sending: Boolean) =
+        listOf(Row.User(clean(text).trim('\n'), sending)).filter { it.text.isNotBlank() } +
+            if (pictures.isEmpty()) emptyList() else listOf(Row.Pictures(pictures, mine = true, sending))
+
+    private fun pictures(pictures: List<Picture>) = if (pictures.isEmpty()) emptyList() else listOf(Row.Pictures(pictures))
+
+    /** With the pictures it links to, each once. */
+    private fun said(message: Message): List<Row> {
+        val thought = message.role == Message.Role.THOUGHT
+        val seen = HashSet<Picture>()
+        return message.blocks.flatMap { block ->
+            val linked = if (thought) emptyList() else Picture.linked(listOf(block), message).filter(seen::add)
+            split(block).map { Row.Said(it, thought) } + pictures(linked)
+        } + pictures(message.pictures)
     }
 
     /** A view for thousands of lines would be slow. */

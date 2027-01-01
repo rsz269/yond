@@ -91,9 +91,12 @@ class Transcript(private val conversation: Conversation) {
 
     private fun item(item: Item, width: Int, from: Part = Part()): List<Row> = when (item) {
         is Message -> when {
-            item.role != Message.Role.USER -> blocks(item.blocks, from, Part(Int.MAX_VALUE), width, item.role)
-            item.text.isBlank() -> emptyList()
-            else -> wrap(clean(item.text.trim('\n')), width, "> ", "  ", BOLD + CYAN)
+            item.role != Message.Role.USER -> blocks(item.blocks, from, Part(Int.MAX_VALUE), width, item.role) + item.pictures.map { Row("[picture]", DIM) }
+            item.text.isBlank() && item.pictures.isEmpty() -> emptyList()
+            else -> {
+                val lines = listOf(clean(item.text.trim('\n'))).filter { it.isNotBlank() } + item.pictures.map { "[picture]" }
+                wrap(lines.joinToString("\n"), width, "> ", "  ", BOLD + CYAN)
+            }
         }
         is ToolCall -> call(item, width)
         is Permission -> {

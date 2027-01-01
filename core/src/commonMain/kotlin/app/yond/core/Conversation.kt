@@ -9,6 +9,10 @@ sealed interface Item
 class Message internal constructor(val role: Role, internal val messageId: String?) : Item {
     enum class Role { USER, AGENT, THOUGHT }
 
+    /** Those that came with it, not those it links to. */
+    var pictures: List<Picture> = emptyList()
+        internal set
+
     private val parts = StringBuilder()
     private var whole: String? = ""
 
@@ -28,6 +32,9 @@ class Message internal constructor(val role: Role, internal val messageId: Strin
 class ToolCall internal constructor() : Item {
     enum class Status { PENDING, RUNNING, DONE, FAILED }
 
+    internal var id = ""
+    internal var shown: List<Picture> = emptyList() // in what it has answered
+
     var title = ""
         internal set
     var kind = "" // ACP's: read, edit, execute...
@@ -43,6 +50,10 @@ class ToolCall internal constructor() : Item {
     var exitCode: Int? = null
         internal set
     var diffs: List<Diff> = emptyList()
+        internal set
+
+    /** What it has shown the agent, or made. */
+    var pictures: List<Picture> = emptyList()
         internal set
 
     /** The files it is about. */
@@ -232,11 +243,13 @@ class Conversation(cwd: String? = null) {
 
     private fun addText(role: Message.Role, data: JsonObject) {
         val content = data.obj("content")
-        val text = content.text("text") ?: "[${content.text("type") ?: "?"}]"
+        val picture = Picture.of(content)
+        val text = content.text("text") ?: if (picture != null) "" else "[${content.text("type") ?: "?"}]"
         val id = data.text("messageId")
         // Ids only tell neighbours apart: agents reuse them for thoughts and answers.
         val last = (list.lastOrNull() as? Message)?.takeIf { it.role == role && it.messageId == id }
-        (last ?: Message(role, id).also(list::add)).add(text)
+        val message = last ?: Message(role, id).also(list::add)
+        if (picture != null) message.pictures += picture else message.add(text)
         touch(list.lastIndex)
     }
 
@@ -264,7 +277,9 @@ class Conversation(cwd: String? = null) {
         data.obj("rawInput").let { input -> (input.text("CommandLine") ?: input.text("command"))?.let { call.command = it } }
         data.obj("rawOutput").int("exit_code")?.let { call.exitCode = it }
         data.list("locations")?.let { found -> call.paths = found.mapNotNull { it.text("path") } }
-        val content = data.list("content") ?: return
+        val content = data.list("content") ?: return showFiles(call, data)
+        call.shown = content.mapNotNull { Picture.of(it.obj("content")) }
+        showFiles(call, data)
         call.output = content.mapNotNull { it.obj("content").text("text") }.joinToString("\n").let {
             if (it.startsWith("Command exited with code ")) it.substringAfter("\n\nCommand output:\n", it) else it // agy's
         }
@@ -276,6 +291,11 @@ class Conversation(cwd: String? = null) {
                 Diff.Part(part.text("oldText"), part.text("newText").orEmpty(), meta.int("oldLine") ?: 1, meta.int("newLine") ?: 1)
         }
         call.diffs = parts.map { (path, parts) -> Diff(path, parts) }
+    }
+
+    private fun showFiles(call: ToolCall, data: JsonObject?) {
+        data.text("toolCallId")?.let { call.id = it }
+        call.pictures = call.shown.ifEmpty { call.paths.filter(Picture::isPicture).distinct().map { Picture(path = it, occasion = call.id) } }
     }
 
     private fun steps(list: List<JsonElement>?, title: String) = list.orEmpty().map {

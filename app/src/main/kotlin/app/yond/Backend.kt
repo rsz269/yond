@@ -4,18 +4,24 @@ import app.yond.core.Client
 import app.yond.core.ConnectionException
 import app.yond.core.PairedServer
 import app.yond.core.PairingLink
+import app.yond.core.Picture
 import app.yond.core.RpcException
 import app.yond.core.Session
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -112,6 +118,24 @@ class Backend(
         client.delete(id) // we are told of it like everybody else
     }
 
+    /**
+     * A small version of a picture in the conversation [id]. What we have got once stays as it is, even if the file changes
+     * or goes. Otherwise it takes as long as it takes to get a connection, and may fail with an [RpcException].
+     */
+    suspend fun thumbnail(id: String, picture: Picture): ByteArray {
+        val cache = checkNotNull(cache) { "not paired" }
+        val name = sha256("${picture.blob} ${picture.occasion} ${picture.path}".toByteArray())
+        withContext(io) { cache.picture(id, name) }?.let { return it }
+        return picture(id, picture, THUMBNAIL_HEIGHT).also { withContext(io) { attempt { cache.savePicture(id, name, it) } } }
+    }
+
+    /** The whole picture, as [thumbnail] but never from the cache. */
+    suspend fun picture(id: String, picture: Picture): ByteArray = picture(id, picture, null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun picture(id: String, picture: Picture, height: Int?): ByteArray =
+        _client.filterNotNull().mapLatest { it.picture(id, picture, height) }.first()
+
     /** Gets the list anew. Fails with a [ConnectionException]. */
     suspend fun refresh() {
         withTimeoutOrNull(REFRESH_MS) { _client.value?.refresh() } ?: throw ConnectionException(ConnectionException.Reason.UNREACHABLE)
@@ -170,8 +194,11 @@ class Backend(
 
     private companion object {
         const val REFRESH_MS = 15_000L
+        const val THUMBNAIL_HEIGHT = 400 // pixels
     }
 }
+
+internal fun sha256(data: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(data).toHexString()
 
 /** For writing to the cache: without room on the disk we just remember less. */
 internal inline fun attempt(action: () -> Unit): Boolean = try {

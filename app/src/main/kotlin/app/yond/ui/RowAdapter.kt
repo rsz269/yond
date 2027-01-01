@@ -6,9 +6,11 @@ import android.graphics.Typeface
 import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.updatePaddingRelative
@@ -20,18 +22,21 @@ import app.yond.core.Alignment
 import app.yond.core.Block
 
 /** Shows a [Chat]'s rows. Whoever uses it tells it what has changed. */
-class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holder>() {
+class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
     override fun getItemCount() = chat.rows.size
 
     override fun getItemViewType(position: Int) = when (val row = chat.rows[position]) {
         is Row.Call -> R.layout.row_call
         is Row.User -> R.layout.row_user
+        is Row.Pictures -> R.layout.row_pictures
         is Row.Note -> R.layout.row_text
         is Row.Said -> if (row.block is Block.Code || row.block is Block.Table) R.layout.row_code else R.layout.row_text
     }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-        val holder = Holder(LayoutInflater.from(parent.context).inflate(viewType, parent, false))
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val view = LayoutInflater.from(parent.context).inflate(viewType, parent, false)
+        if (viewType == R.layout.row_pictures) return PicturesHolder(view)
+        val holder = Holder(view)
         fun row() = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let(chat.rows::getOrNull)
         val views = listOfNotNull(holder.itemView, holder.text, holder.lines).distinct()
         for (view in views) {
@@ -41,7 +46,10 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
         return holder
     }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(chat.rows[position], chat.rows.getOrNull(position - 1))
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        val row = chat.rows[position]
+        if (holder is PicturesHolder) holder.bind(chat.id, row as Row.Pictures) else (holder as Holder).bind(row, chat.rows.getOrNull(position - 1))
+    }
 
     private fun copy(view: View, row: Row) {
         val text = when (row) {
@@ -49,9 +57,26 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
             is Row.Note -> row.text
             is Row.Call -> (listOf("${row.title} ${row.result}".trimEnd()) + row.lines.map { it.text }).joinToString("\n")
             is Row.Said -> plain(row.block)
+            is Row.Pictures -> return
         }
         view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
         Toast.makeText(view.context, R.string.copied, Toast.LENGTH_SHORT).show()
+    }
+
+    private class PicturesHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val list: LinearLayout = view.findViewById(R.id.pictures)
+
+        fun bind(id: String?, row: Row.Pictures) {
+            itemView.scrollTo(0, 0)
+            itemView.alpha = if (row.sending) 0.5f else 1f
+            list.gravity = if (row.mine) Gravity.END else Gravity.START
+            while (list.childCount > row.pictures.size) list.removeViewAt(list.childCount - 1)
+            for ((i, picture) in row.pictures.withIndex()) {
+                val view = list.getChildAt(i) as Thumbnail? ?: Thumbnail(itemView.context, 140).also(list::addView)
+                view.show(id, picture)
+                view.setOnClickListener { if (id != null) it.context.startActivity(PictureActivity.intent(it.context, id, picture)) }
+            }
+        }
     }
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
@@ -81,6 +106,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
                 }
                 is Row.Call -> bind(row)
                 is Row.Said -> bind(row, before)
+                is Row.Pictures -> Unit // they have another holder
             }
         }
 

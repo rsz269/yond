@@ -1,6 +1,7 @@
 package app.yond
 
 import app.yond.core.Conversation
+import app.yond.core.Picture
 import app.yond.core.Session
 import app.yond.core.Update
 import kotlin.random.Random
@@ -35,9 +36,9 @@ class TranscriptTest {
         assertEquals(Change(3, 0, 1), transcript.update(emptyList()))
         call("a", "in_progress")
         assertEquals(Change(4, 0, 1), transcript.update(listOf()))
-        assertEquals(Change(5, 0, 1), transcript.update(listOf("next")))
+        assertEquals(Change(5, 0, 1), transcript.update(listOf(Draft("next"))))
         call("a", "completed")
-        assertEquals(Change(4, 1, 1), transcript.update(listOf("next")))
+        assertEquals(Change(4, 1, 1), transcript.update(listOf(Draft("next"))))
         say("next", "user_message")
         assertEquals(Change(5, 1, 1), transcript.update(emptyList()))
         assertEquals(Row.User("next", sending = false), transcript.rows.last())
@@ -46,7 +47,7 @@ class TranscriptTest {
     @Test fun callsOpenAndClose() {
         call("a", "completed", output(10))
         say("after")
-        transcript.update(listOf("x"))
+        transcript.update(listOf(Draft("x")))
         fun lines() = (transcript.rows[0] as Row.Call).let { row -> row.lines.map { it.text } to row.hidden }
         assertEquals(emptyList<String>() to 0, lines())
         assertEquals(true, (transcript.rows[0] as Row.Call).details)
@@ -55,6 +56,26 @@ class TranscriptTest {
         transcript.toggle(0)
         assertEquals(emptyList<String>(), lines().first)
         assertEquals(3, transcript.rows.size)
+    }
+
+    @Test fun pictures() {
+        val shot = ""","kind":"read","locations":[{"path":"/p/x.png"}]"""
+        running(true)
+        call("a", "in_progress", shot)
+        transcript.update(emptyList())
+        assertEquals(1, transcript.rows.size) // it may not be there yet
+        call("a", "completed", shot)
+        say("See [it](y.png), [it](y.png).\\n\\nAnd [that](y.png) and [z](z.png).")
+        say("[no](n.png)", "agent_thought")
+        add("""{"sessionUpdate":"user_message_chunk","messageId":"2","content":{"type":"image","_meta":{"blob":"b"}}}""")
+        val sent = Picture(blob = "c")
+        transcript.update(listOf(Draft("", listOf(sent))))
+        fun file(path: String, occasion: String) = Row.Pictures(listOf(Picture(path = path, occasion = occasion)))
+        val rows = transcript.rows
+        assertEquals(listOf(1, 3, 5, 7, 8), rows.indices.filter { rows[it] is Row.Pictures })
+        assertEquals(listOf(file("/p/x.png", "a"), file("y.png", "1"), file("z.png", "1")), listOf(rows[1], rows[3], rows[5]))
+        assertEquals(Row.Pictures(listOf(Picture(blob = "b")), mine = true), rows[7])
+        assertEquals(Row.Pictures(listOf(sent), mine = true, sending = true), rows[8])
     }
 
     @Test fun editsAndFailures() {
@@ -109,7 +130,7 @@ class TranscriptTest {
                 }
                 if (event != null) conversation.apply(Update.Event(++seq, Json.parseToJsonElement(event).jsonObject))
                 else conversation.apply(Update.Changed(Session("s", "/p", null, "", seq, random.nextBoolean(), 0)))
-                if (random.nextInt(3) == 0) follow(transcript.update(if (random.nextBoolean()) listOf("waiting") else emptyList()))
+                if (random.nextInt(3) == 0) follow(transcript.update(if (random.nextBoolean()) listOf(Draft("waiting")) else emptyList()))
                 if (random.nextInt(5) == 0 && conversation.items.isNotEmpty()) {
                     follow(transcript.update(emptyList()))
                     follow(transcript.toggle(random.nextInt(conversation.items.size)))

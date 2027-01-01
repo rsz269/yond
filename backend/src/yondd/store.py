@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL,
     PRIMARY KEY (session_id, seq)
 );
+CREATE TABLE IF NOT EXISTS blobs (       -- pictures in events
+    session_id TEXT NOT NULL,
+    id TEXT NOT NULL,                    -- the data's SHA-256
+    data BLOB NOT NULL,
+    PRIMARY KEY (session_id, id)
+);
 CREATE TABLE IF NOT EXISTS devices (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -89,6 +95,7 @@ class Store:
 
     def delete_session(self, id: str) -> None:
         self.clear_events(id)
+        self.db.execute("DELETE FROM blobs WHERE session_id = ?", (id,))
         self.db.execute("UPDATE sessions SET deleted = 1, title = NULL, config = '{}', open_turns = 0 WHERE id = ?", (id,))
 
     # Events
@@ -136,6 +143,13 @@ class Store:
 
     def clear_events(self, session_id: str) -> None:
         self.db.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
+
+    def add_blob(self, session_id: str, id: str, data: bytes) -> None:
+        self.db.execute("INSERT OR IGNORE INTO blobs VALUES (?, ?, ?)", (session_id, id, data))
+
+    def blob(self, session_id: str, id: str) -> bytes | None:
+        row = self.db.execute("SELECT data FROM blobs WHERE session_id = ? AND id = ?", (session_id, id)).fetchone()
+        return row and row["data"]
 
     # Devices
 

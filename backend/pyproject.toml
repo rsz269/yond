@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Keeps an ACP coding agent running and lets paired phones talk to it"
 requires-python = ">=3.14"
 dependencies = [
+    "pillow>=12.1",    # small versions of pictures
     "segno>=1.6",      # the pairing QR code
     "websockets>=16",
 ]

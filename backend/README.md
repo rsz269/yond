@@ -29,11 +29,12 @@ It adds what ACP over stdio lacks for use from a phone:
     root = "~/prj"                                 # the one folder in which it can work
     read_only = ["~/.cargo/bin", "~/.rustup"]      # programs and files it can use but not change
     docker = false                                 # true lets it do anything, as root
+    pictures = ["~/Pictures"]                      # where else yondd may show pictures from; the agent gets nothing from it
 
 The agent runs in [bubblewrap](https://github.com/containers/bubblewrap), as you and without root. Apart from the above it has:
 
 - `/usr`, and of `/etc` what programs commonly need, read-only;
-- a home folder of its own for caches, kept in `~/.local/share/yond/agent-home`, and an empty `/tmp`;
+- a home folder of its own for caches, kept in `~/.local/share/yond/agent-home`, and a `/tmp` of its own, emptied when `yondd` starts;
 - `~/.gemini`, where `agy` keeps its login and conversations; its settings and plugins there read-only, since an
   `agy` outside uses them too. `agy` cannot update itself from inside.
 
@@ -88,6 +89,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 | `_yond/session/unsubscribe {sessionId}` | |
 | `_yond/session/refresh {sessionId}` | Looks whether the session has gone on in a terminal. Subscribing does so too |
 | `_yond/usage {sessionId}` | What is left of the quota for the session's model: `limits: [{kind, remaining, resetsAt}]`, with `kind` `session` or `week`, `remaining` in percent and `resetsAt` if known. Comes from `agy`'s `/usage`, which uses none of it |
+| `_yond/picture {sessionId, path or blob, height?}` | A picture as `{mimeType, data}`, with `data` in base64. `path` is one that the agent mentions, full or from the session's folder; it has to be in the agent's `root` or `/tmp`, in `agy`'s folder for this session, or in one of `pictures`. `blob` is one within the session. With `height`, a small version, that high at most and three times as wide |
 | `_yond/session/delete {sessionId}` | Deletes the daemon's record and hides the session. `agy` keeps its own copy: ACP cannot delete it |
 | `_yond/permission/answer {sessionId, requestId, optionId}` | The first answer counts |
 
@@ -95,7 +97,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 
 | Method | |
 |---|---|
-| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}`, `_yond/history_replaced` (drop all events before this one). Diffs of existing files have only what has changed: one for each place, with `_meta: {oldLine, newLine}` |
+| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}`, `_yond/history_replaced` (drop all events before this one). Diffs of existing files have only what has changed: one for each place, with `_meta: {oldLine, newLine}`. Pictures come without `data`, but with `_meta: {blob}`; see `_yond/picture` |
 | `_yond/session/changed {session}`, `_yond/session/deleted {sessionId}` | For every session, subscribed or not |
 | `_yond/agent {ready, ...}` | The agent went up or down |
 

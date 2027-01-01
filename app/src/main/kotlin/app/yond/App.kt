@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import app.yond.core.PairedServer
+import app.yond.ui.Thumbnails
 import java.io.File
 import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ class App : Application() {
     /** For coroutines on the main thread. */
     val scope = CoroutineScope(SupervisorJob() + Handler(Looper.getMainLooper()).let { handler -> Executor { handler.post(it) } }.asCoroutineDispatcher())
     val backend by lazy { Backend(PreferencesStore(this), File(filesDir, "servers"), scope) }
+    val thumbnails by lazy { Thumbnails(backend) }
 
     override fun onCreate() {
         super.onCreate()

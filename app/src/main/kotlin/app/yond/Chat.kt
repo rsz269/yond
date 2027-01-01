@@ -1,11 +1,13 @@
 package app.yond
 
+import app.yond.core.Attachment
 import app.yond.core.Client
 import app.yond.core.ConnectionException
 import app.yond.core.Context
 import app.yond.core.Conversation
 import app.yond.core.Limit
 import app.yond.core.Permission
+import app.yond.core.Picture
 import app.yond.core.RpcException
 import app.yond.core.Step
 import app.yond.core.Update
@@ -13,6 +15,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -26,6 +29,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** A picture that the user sends, and how it is known once it has arrived. */
+class Attached(val data: Attachment) {
+    val picture = Picture(blob = sha256(data.data))
+}
 
 /** One open conversation: what there is of it in the cache, then what comes, and what the user does. */
 class Chat internal constructor(
@@ -45,7 +53,7 @@ class Chat internal constructor(
         fun onStatus()
     }
 
-    internal class Outgoing(val id: String, val text: String) {
+    internal class Outgoing(val id: String, val text: String, val attached: List<Attached>) {
         /** When it has come back as a part of the conversation. */
         val arrival = CompletableDeferred<Unit>()
     }
@@ -84,6 +92,10 @@ class Chat internal constructor(
 
     /** What went wrong last, until [send] or [clearError]. */
     var error: String? = null
+        private set
+
+    /** What goes with the next message. */
+    var attached: List<Attached> = emptyList()
         private set
 
     /** Text that could not be sent, to go on editing. */
@@ -147,8 +159,20 @@ class Chat internal constructor(
         close()
     }
 
+    fun attach(picture: Attached) {
+        if (attached.size < MAX_ATTACHED && attached.none { it.picture == picture.picture }) attached += picture
+        listener?.onStatus()
+    }
+
+    fun detach(picture: Attached) {
+        attached -= picture
+        listener?.onStatus()
+    }
+
+    /** With what is [attached]. */
     fun send(text: String) {
-        val message = Outgoing(UUID.randomUUID().toString(), text.trim('\n'))
+        val message = Outgoing(UUID.randomUUID().toString(), text.trim('\n'), attached)
+        attached = emptyList()
         outgoing += message
         error = null
         show()
@@ -290,10 +314,11 @@ class Chat internal constructor(
                     limitsWanted.trySend(Unit)
                 }
             }
-            client.send(id, message.text, message.id) // returns when the agent is done
+            withContext(Dispatchers.Default) { client.send(id, message.text, message.id, message.attached.map { it.data }) } // returns when the agent is done
             withTimeoutOrNull(ARRIVAL_MS) { message.arrival.await() } // or it would be gone from the screen until then
         } catch (e: RpcException) {
             returned = listOfNotNull(returned, message.text).joinToString("\n\n")
+            attached = (message.attached + attached).take(MAX_ATTACHED)
             fail("Not sent: ${e.message}")
         } catch (_: ConnectionException) {
             return // for good: it stays, in case the user pairs again
@@ -304,15 +329,16 @@ class Chat internal constructor(
     }
 
     private fun show() {
-        transcript.update(outgoing.map { it.text })?.let { listener?.onRows(it) }
+        transcript.update(outgoing.map { Draft(it.text, it.attached.map(Attached::picture)) })?.let { listener?.onRows(it) }
         listener?.onStatus()
     }
 
-    private companion object {
-        const val NOT_FOUND = -32002
-        const val RETRY_MS = 3_000L
-        const val ARRIVAL_MS = 10_000L
-        const val LIMITS_MS = 60_000L
-        const val MAX_BATCH = 2_000
+    companion object {
+        const val MAX_ATTACHED = 10
+        private const val NOT_FOUND = -32002
+        private const val RETRY_MS = 3_000L
+        private const val ARRIVAL_MS = 10_000L
+        private const val LIMITS_MS = 60_000L
+        private const val MAX_BATCH = 2_000
     }
 }

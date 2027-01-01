@@ -2,9 +2,12 @@ package app.yond.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.format.DateUtils
 import android.view.View
 import android.view.ViewGroup
@@ -13,6 +16,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.yond.Change
@@ -23,10 +27,13 @@ import app.yond.core.Limit
 import app.yond.core.Session
 import app.yond.core.Step
 import app.yond.core.clean
+import java.io.IOException
 import java.time.Instant
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** One conversation. */
 class ConversationActivity : Activity(), Chat.Listener {
@@ -61,11 +68,12 @@ class ConversationActivity : Activity(), Chat.Listener {
         input = findViewById(R.id.input)
         findViewById<View>(R.id.send).setOnClickListener {
             val text = input.text.toString()
-            if (text.isBlank()) return@setOnClickListener
+            if (text.isBlank() && chat.attached.isEmpty()) return@setOnClickListener
             input.text.clear()
             following = true
             chat.send(text)
         }
+        findViewById<View>(R.id.attach).setOnClickListener { choosePictures() }
         findViewById<View>(R.id.stop).setOnClickListener { chat.stop() }
         findViewById<View>(R.id.terminal_refresh).setOnClickListener {
             following = true
@@ -114,6 +122,54 @@ class ConversationActivity : Activity(), Chat.Listener {
         return true
     }
 
+    /** With the system's own picker, which needs no permission: we get only what the user chooses. */
+    private fun choosePictures() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*").putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, minOf(Chat.MAX_ATTACHED, MediaStore.getPickImagesMaxLimit()))
+        } else {
+            Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        try {
+            @Suppress("DEPRECATION") startActivityForResult(intent, CHOOSE_PICTURES)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_picker, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        if (request != CHOOSE_PICTURES || result != RESULT_OK || data == null || !::chat.isInitialized) return
+        val several = data.clipData
+        val chosen = if (several != null) (0 until several.itemCount).map { several.getItemAt(it).uri } else listOfNotNull(data.data)
+        val (chat, app) = chat to app // which stay, should the phone be turned meanwhile
+        app.scope.launch {
+            for (uri in chosen.take(Chat.MAX_ATTACHED)) {
+                try {
+                    val file = withContext(Dispatchers.IO) { app.contentResolver.openInputStream(uri)?.use { it.readBytes() } } ?: throw IOException()
+                    chat.attach(app.thumbnails.attach(file))
+                } catch (_: IOException) {
+                    Toast.makeText(app, R.string.picture_broken, Toast.LENGTH_LONG).show()
+                } catch (_: SecurityException) { // it was lent to an earlier run of ours
+                    Toast.makeText(app, R.string.picture_broken, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun showAttached() {
+        val strip = findViewById<View>(R.id.attached_strip)
+        val attached = if (chat.terminal) emptyList() else chat.attached
+        strip.visibility = if (attached.isEmpty()) View.GONE else View.VISIBLE
+        val list = findViewById<LinearLayout>(R.id.attached)
+        while (list.childCount > attached.size) list.removeViewAt(list.childCount - 1)
+        for ((i, each) in attached.withIndex()) {
+            val view = list.getChildAt(i) as Thumbnail? ?: Thumbnail(this, 72).also { it.addView(layoutInflater.inflate(R.layout.remove, it, false)); list.addView(it) }
+            view.show(chat.id, each.picture)
+            view.contentDescription = getString(R.string.remove_picture)
+            view.setOnClickListener { chat.detach(each) }
+        }
+    }
+
     override fun onRows(change: Change) {
         val kept = minOf(change.removed, change.inserted)
         if (kept > 0) adapter.notifyItemRangeChanged(change.start, kept)
@@ -137,12 +193,13 @@ class ConversationActivity : Activity(), Chat.Listener {
             it.visibility = if (chat.rows.isEmpty()) View.VISIBLE else View.GONE
             it.setText(if (chat.loading) R.string.loading else R.string.conversation_empty)
         }
-        for (id in listOf(R.id.input, R.id.send)) findViewById<View>(id).visibility = if (chat.terminal) View.GONE else View.VISIBLE
+        for (id in listOf(R.id.input, R.id.send, R.id.attach)) findViewById<View>(id).visibility = if (chat.terminal) View.GONE else View.VISIBLE
         findViewById<View>(R.id.terminal).visibility = if (chat.terminal) View.VISIBLE else View.GONE
         findViewById<View>(R.id.stop).visibility = if (chat.running) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.error).showIf(chat.error?.let(::clean))
         findViewById<TextView>(R.id.plan).showIf(plan(chat.plan))
         chat.takeReturned()?.let { input.setText(listOf(it, input.text.toString()).filter(String::isNotBlank).joinToString("\n\n")) }
+        showAttached()
         showUsage()
         showQuestion()
     }
@@ -212,6 +269,7 @@ class ConversationActivity : Activity(), Chat.Listener {
     }
 
     companion object {
+        private const val CHOOSE_PICTURES = 1
         private const val EXTRA_ID = "id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_CWD = "cwd"
