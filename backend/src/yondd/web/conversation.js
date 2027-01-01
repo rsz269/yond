@@ -1,7 +1,7 @@
 // Conversation state reducer ported from core/Conversation.kt + app/Transcript.kt.
 
 import { computeDiff, formatDiffLines } from "./diff.js";
-import { clean, isPicturePath, linkedPictures, parseMarkdown } from "./markdown.js";
+import { clean, isPicturePath, parseMarkdown } from "./markdown.js";
 
 const FENCED_RE = /^(`{3,})[a-z]*\n(?:Exit code (\d+)(?:\n|(?=\n`)))?([\s\S]*?)\n?\1\s*$/;
 const MAX_CALL_LINES = 500;
@@ -36,10 +36,11 @@ export class Conversation {
     this.model = null;
     this.thinking = null;
     this.terminal = false;
+    this.updating = false; // yondd is reading what has been said elsewhere
     this.running = false;
     this.lastSeq = 0;
     this.complete = false;
-    this.expanded = new Set();
+    this.expanded = new Set(); // ids of calls
     this._touched = 0;
   }
 
@@ -98,7 +99,6 @@ export class Conversation {
     this._messageIds.clear();
     this.plan = [];
     this.context = null;
-    this.expanded.clear();
     this._touched = 0;
   }
 
@@ -127,6 +127,7 @@ export class Conversation {
     this.model = meta.model ?? null;
     this.thinking = meta.thinking ?? null;
     this.terminal = Boolean(meta.terminal);
+    this.updating = Boolean(meta.updating);
     if (this.cwd !== session.cwd) this._touch(0);
     this.cwd = session.cwd;
     if (meta.running) this._setRunning(true);
@@ -239,7 +240,7 @@ export class Conversation {
     if (prev && prev.type === "message" && prev.role === role && prev.messageId === id) {
       msg = prev;
     } else {
-      msg = { type: "message", role, messageId: id, text: "", pictures: [], _blocks: null, _linked: null };
+      msg = { type: "message", role, messageId: id, text: "", pictures: [], _blocks: null };
       this.items.push(msg);
     }
     if (pic) {
@@ -247,7 +248,6 @@ export class Conversation {
     } else {
       msg.text += text;
       msg._blocks = null;
-      msg._linked = null;
     }
     this._touch(this.items.length - 1);
   }
@@ -363,11 +363,8 @@ export class Conversation {
   }
 
   getBlocks(msg) {
-    if (!msg._blocks) {
-      msg._blocks = parseMarkdown(msg.text);
-      msg._linked = msg.role === "thought" ? [] : linkedPictures(msg._blocks, msg.messageId);
-    }
-    return { blocks: msg._blocks, linked: msg._linked };
+    msg._blocks ??= parseMarkdown(msg.text);
+    return msg._blocks;
   }
 
   changesText(diffs) {
@@ -383,7 +380,7 @@ export class Conversation {
     return parts.join(" ");
   }
 
-  describeCall(index, call) {
+  describeCall(call) {
     const failed = call.status === "failed" || (call.exitCode != null && call.exitCode !== 0);
     const state = failed ? "failed" : this.running && call.status !== "done" ? "going" : "done";
     const result = call.exitCode != null && call.exitCode !== 0 ? `exit code ${call.exitCode}` : this.changesText(call.diffs);
@@ -391,7 +388,7 @@ export class Conversation {
     const cleanedCmd = call.command ? clean(call.command) : title;
     const whole = cleanedCmd !== title || cleanedCmd.length > SHORT_TITLE || cleanedCmd.includes("\n") ? cleanedCmd : null;
     const hasDetails = Boolean(whole || call.output.trim() || call.diffs.length);
-    const expanded = this.expanded.has(index);
+    const expanded = this.expanded.has(call.id);
     if (!expanded) {
       return { title, result, state, hasDetails, expanded: false, lines: [], hidden: 0 };
     }

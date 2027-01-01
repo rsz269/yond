@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from PIL import Image
+from test_claude import Claude
 
 from yondd import web
 
@@ -368,3 +369,22 @@ async def test_sessions_list_sse_and_pictures(daemon):
                 ev, data, _ = await next_event()
                 if ev == "deleted" and data["sessionId"] == session_id:
                     break
+
+
+async def test_streaming_at_once(daemon):
+    """A conversation that has gone on elsewhere shows what we have, and says that the rest is coming."""
+    claude = Claude(daemon.path)
+    claude.write("c9", daemon.project, "one")
+    async with web_daemon(daemon, others=[claude.profile]) as port:
+        await http_request(port, "GET", "/api/sessions")
+        await http_request(port, "GET", "/api/sessions/c9/events")
+        claude.write("c9", daemon.project, "one", "two")
+        async with open_sse(port, "/api/sessions/c9/stream?after=1") as next_event:
+            event, data, _ = await next_event()
+            assert event == "init" and data["session"]["_meta"]["lastSeq"] == 1
+            seen = []
+            while not (seen and seen[-1]["lastSeq"] == 2 and "updating" not in seen[-1]):
+                event, data, _ = await next_event()
+                if event == "session":
+                    seen.append(data["session"]["_meta"])
+            assert any(each.get("updating") for each in seen)

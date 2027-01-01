@@ -426,7 +426,7 @@ class WebServer:
 
     async def _stream_session(self, writer: asyncio.StreamWriter, session_id: str, after: int) -> None:
         hub = self.hub
-        opened = await hub.open(session_id)
+        opened = hub.open_soon(session_id) or await hub.open(session_id)
         reset = after > hub.store.last_seq(session_id)
         cursor = 0 if reset else after
         meta_dirty: set[str | None] = set()

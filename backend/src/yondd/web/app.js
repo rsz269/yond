@@ -1,12 +1,14 @@
 // Main UI controller for yond web client (pure JS ES modules, zero dependencies).
 
-import { api, onSignedOut, signIn } from "./api.js";
+import { ApiError, api, onSignedOut, signIn } from "./api.js";
 import { Conversation } from "./conversation.js";
-import { clean, renderBlock } from "./markdown.js";
+import { clean, linkedPictures, renderBlock } from "./markdown.js";
 
 const OLD_MS = 48 * 60 * 60 * 1000; // as in the Android app
 const MAX_ATTACHED = 10;
 const MAX_SENT_PX = 2400;
+const THOUGHTS = "yond-thoughts"; // whether to show what the agents think; for this browser, not for a conversation
+const RESEND_MS = 2000;
 const ACCEPT_ALL_ID = "_yond/accept_all";
 const ACCEPT_MODES = new Set(["accept-edits", "acceptEdits"]);
 
@@ -89,13 +91,21 @@ function genId() {
 
 // --- Server & Session List ---
 
+/** What to say while the first agent starts; null if it has. Others start when needed, and have nothing to do with it. */
+function agentStarting(ofAgent = null) {
+  const now = state.info?.agent;
+  const first = state.info?.agents?.[0];
+  if (!now || now.ready || (ofAgent && first && ofAgent !== first.name && ofAgent !== first.id)) return null;
+  return `${now.name ? "Restarting" : "Starting"} ${first?.id || "agy"} acp…`; // it has a name once it has run
+}
+
 function updateServerStatus() {
   const el = $("server-status");
   if (!state.online) {
     el.textContent = "Reconnecting…";
     el.classList.add("warn");
-  } else if (state.info?.agent && !state.info.agent.ready) {
-    el.textContent = "The agent is starting…";
+  } else if (agentStarting()) {
+    el.textContent = agentStarting();
     el.classList.add("warn");
   } else {
     el.textContent = state.info?.serverName || "localhost";
@@ -485,7 +495,14 @@ function renderOutgoing(chat) {
   }
 }
 
+/** An item that shows nothing still has a node, so that they can be counted. */
 function buildItemNode(chat, index, item) {
+  const slot = fillItemNode(chat, index, item);
+  slot.classList.toggle("hidden", !slot.childElementCount);
+  return slot;
+}
+
+function fillItemNode(chat, index, item) {
   const slot = document.createElement("div");
   slot.className = "item-slot";
   const conv = chat.conv;
@@ -502,16 +519,20 @@ function buildItemNode(chat, index, item) {
       if (item.pictures.length) slot.append(buildPicturesRow(chat.id, item.pictures, true));
     } else {
       const thought = item.role === "thought";
-      const { blocks, linked } = conv.getBlocks(item);
-      for (const block of blocks) slot.append(renderBlock(block, thought, copyText));
-      const allPics = [...linked, ...item.pictures];
-      if (allPics.length) slot.append(buildPicturesRow(chat.id, allPics, false));
+      if (thought && !localStorage.getItem(THOUGHTS)) return slot;
+      const seen = new Set();
+      for (const block of conv.getBlocks(item)) {
+        slot.append(renderBlock(block, thought, copyText));
+        const linked = thought ? [] : linkedPictures([block], item.messageId).filter((p) => !seen.has(p.path) && seen.add(p.path));
+        if (linked.length) slot.append(buildPicturesRow(chat.id, linked, false));
+      }
+      if (item.pictures.length) slot.append(buildPicturesRow(chat.id, item.pictures, false));
     }
     return slot;
   }
 
   if (item.type === "call") {
-    const desc = conv.describeCall(index, item);
+    const desc = conv.describeCall(item);
     const box = document.createElement("div");
     box.className = "call-box";
     const head = document.createElement("button");
@@ -530,8 +551,7 @@ function buildItemNode(chat, index, item) {
     }
     if (desc.hasDetails) {
       head.addEventListener("click", () => {
-        if (conv.expanded.has(index)) conv.expanded.delete(index);
-        else conv.expanded.add(index);
+        if (!conv.expanded.delete(item.id)) conv.expanded.add(item.id);
         const container = $("transcript-items");
         if (container.children[index]) container.replaceChild(buildItemNode(chat, index, item), container.children[index]);
       });
@@ -696,12 +716,14 @@ function renderChatStatus() {
 
   $("chat-title").textContent = clean(conv.title || "") || (chat.id ? "Untitled" : "New");
 
+  const agent = state.sessions.find((s) => s.sessionId === chat.id)?._meta?.agent || chat.agent;
   let subtitle = clean((chat.cwd || "").replace(/\/+$/, "").split("/").pop() || chat.cwd || "");
   if (!state.online) subtitle = "Cannot reach yondd";
-  else if (state.info?.agent && !state.info.agent.ready) subtitle = "The agent is starting…";
+  else if (agentStarting(agent)) subtitle = agentStarting(agent);
   else if (question) subtitle = "Needs an answer";
   else if (conv.running) subtitle = "Working";
   $("chat-subtitle").textContent = subtitle;
+  $("syncing").classList.toggle("hidden", !(conv.updating && conv.items.length));
 
   $("settings-btn").classList.toggle("hidden", conv.terminal);
   $("terminal-bar").classList.toggle("hidden", !conv.terminal);
@@ -742,8 +764,8 @@ function setMeter(elId, pct) {
   const clamped = Math.max(0, Math.min(100, pct));
   fill.style.width = `${clamped}%`;
   pctEl.textContent = `${clamped}%`;
-  if (clamped >= 90) el.classList.add("critical");
-  else if (clamped >= 75) el.classList.add("high");
+  if (clamped >= 95) el.classList.add("critical");
+  else if (clamped >= 80) el.classList.add("high");
 }
 
 function contextPercent(ctx) {
@@ -877,6 +899,20 @@ async function attachFiles(files) {
   }
 }
 
+/** Again and again while yondd cannot be reached. It ignores a message that it has already. */
+async function deliver(id, blocks, outgoing) {
+  for (;;) {
+    try {
+      return await api.prompt(id, blocks, outgoing.id, outgoing.abort.signal);
+    } catch (err) {
+      if (err instanceof ApiError || outgoing.abort.signal.aborted) throw err;
+      outgoing.stuck = true;
+      await new Promise((resolve) => setTimeout(resolve, RESEND_MS));
+      if (outgoing.abort.signal.aborted) throw err;
+    }
+  }
+}
+
 async function sendMessage() {
   const chat = state.active;
   if (!chat || chat.conv.terminal) return;
@@ -903,7 +939,7 @@ async function sendMessage() {
 
   try {
     const id = await ensureSession(chat);
-    await api.prompt(id, promptBlocks, outgoing.id, outgoing.abort.signal);
+    await deliver(id, promptBlocks, outgoing);
     if (state.active === chat) {
       chat.outgoing = chat.outgoing.filter((m) => m !== outgoing);
       renderOutgoing(chat);
@@ -1001,6 +1037,7 @@ async function openSettingsDialog() {
   const dlg = $("settings-dialog");
   chat.error = null;
   chat.settings = null;
+  $("setting-thoughts").checked = Boolean(localStorage.getItem(THOUGHTS));
   dlg.showModal();
   renderSettingsDialog();
   try {
@@ -1190,6 +1227,12 @@ function wireEvents() {
     }
   });
 
+  window.addEventListener("pagehide", () => {
+    const chat = state.active;
+    const stuck = (chat?.outgoing || []).filter((m) => m.stuck).map((m) => m.text);
+    if (stuck.length) saveDraft(chat, [...stuck, $("message-input").value].filter((s) => s.trim()).join("\n\n"));
+  });
+
   const input = $("message-input");
   input.addEventListener("input", () => {
     autoSizeInput();
@@ -1246,6 +1289,11 @@ function wireEvents() {
   $("setting-accept").addEventListener("change", (ev) => {
     const val = ev.target.checked ? ev.target.dataset.acceptValue : "default";
     chooseOption(ev.target.dataset.configId, val);
+  });
+  $("setting-thoughts").addEventListener("change", (ev) => {
+    if (ev.target.checked) localStorage.setItem(THOUGHTS, "1");
+    else localStorage.removeItem(THOUGHTS);
+    renderTranscript(true);
   });
   $("setting-accept-all").addEventListener("change", (ev) => chooseOption(ACCEPT_ALL_ID, ev.target.checked ? "on" : "off"));
 
@@ -1312,8 +1360,9 @@ async function boot() {
   window.addEventListener("hashchange", openFromHash);
 
   state.sessionsStream = api.streamSessions({
-    onOpen() {
+    async onOpen() {
       state.online = true;
+      if (!state.info) state.info = await api.info().catch(() => null);
       updateServerStatus();
       renderChatStatus();
     },
