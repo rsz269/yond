@@ -62,26 +62,20 @@ class History(private val file: File) {
     /** Gives all there is to [each], in order. */
     fun read(each: (Update.Event) -> Unit) {
         if (!file.exists()) return
-        var good = 0L // bytes
+        var good = 0 // bytes
         var last = 0L
-        file.inputStream().buffered(1 shl 16).use { input ->
-            val line = java.io.ByteArrayOutputStream()
-            while (true) {
-                val byte = input.read()
-                if (byte < 0) break // a line without an end was cut off while we wrote it
-                if (byte != '\n'.code) {
-                    line.write(byte)
-                    continue
-                }
-                val event = parse(line.toString("UTF-8"))?.takeIf { it.seq > last } ?: break
-                each(event)
-                last = event.seq
-                good += line.size() + 1
-                line.reset()
-            }
+        val bytes = file.readBytes()
+        while (true) {
+            var end = good
+            while (end < bytes.size && bytes[end] != NEW_LINE) end++
+            if (end == bytes.size) break // a line without an end was cut off while we wrote it
+            val event = parse(String(bytes, good, end - good, Charsets.UTF_8))?.takeIf { it.seq > last } ?: break
+            each(event)
+            last = event.seq
+            good = end + 1
         }
         // Whatever comes after is asked for again.
-        if (good < file.length()) RandomAccessFile(file, "rw").use { it.setLength(good) }
+        if (good < bytes.size) RandomAccessFile(file, "rw").use { it.setLength(good.toLong()) }
     }
 
     fun add(events: List<Update.Event>) {
@@ -114,5 +108,9 @@ class History(private val file: File) {
         Update.Event(fields.getValue("seq").jsonPrimitive.long, fields.getValue("data").jsonObject)
     } catch (_: RuntimeException) {
         null
+    }
+
+    private companion object {
+        const val NEW_LINE = '\n'.code.toByte()
     }
 }

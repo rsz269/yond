@@ -130,7 +130,7 @@ class Conversation(cwd: String? = null) {
     fun title(call: ToolCall): String {
         val paths = call.diffs.map { it.path }.ifEmpty { call.paths }.distinct()
         if (call.kind != "edit" || paths.isEmpty()) return clean(call.title).ifBlank { call.kind }
-        val new = call.diffs.isNotEmpty() && call.diffs.all { it.old == null }
+        val new = call.diffs.isNotEmpty() && call.diffs.all { it.isNew }
         return (if (new) "Write " else "Edit ") + paths.joinToString { clean(relative(it)) }
     }
 
@@ -268,7 +268,14 @@ class Conversation(cwd: String? = null) {
         call.output = content.mapNotNull { it.obj("content").text("text") }.joinToString("\n").let {
             if (it.startsWith("Command exited with code ")) it.substringAfter("\n\nCommand output:\n", it) else it // agy's
         }
-        call.diffs = content.filter { it.text("type") == "diff" }.map { Diff(it.text("path").orEmpty(), it.text("oldText"), it.text("newText").orEmpty()) }
+        val parts = LinkedHashMap<String, ArrayList<Diff.Part>>()
+        for (part in content) {
+            if (part.text("type") != "diff") continue
+            val meta = part.obj("_meta")
+            parts.getOrPut(part.text("path").orEmpty()) { ArrayList() } +=
+                Diff.Part(part.text("oldText"), part.text("newText").orEmpty(), meta.int("oldLine") ?: 1, meta.int("newLine") ?: 1)
+        }
+        call.diffs = parts.map { (path, parts) -> Diff(path, parts) }
     }
 
     private fun steps(list: List<JsonElement>?, title: String) = list.orEmpty().map {

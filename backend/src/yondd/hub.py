@@ -19,6 +19,7 @@ from collections.abc import Callable, Coroutine
 
 from . import rpc, usage
 from .agent import Agent, AgentUnavailable
+from .diffs import compact
 from .rpc import RpcError
 from .sandbox import Sandbox, scope_sockets
 from .store import Store, now
@@ -67,6 +68,7 @@ class Hub:
         self._usage: dict[str, list[dict]] = {}
         self._usage_until = 0.0
         self._usage_lock = asyncio.Lock()
+        self._compact_stored()
         # Turns that were running when the daemon last stopped.
         for session in store.sessions():
             if session["open_turns"]:
@@ -311,6 +313,18 @@ class Hub:
         mark = self._mark(session["id"])
         return not session["open_turns"] and mark is not None and mark != session["mark"]
 
+    def _compact_stored(self) -> None:
+        """Once, for what comes from before we did so with everything."""
+        if self.store.get_meta("compact"):
+            return
+        for session in self.store.sessions():
+            updates = [json.loads(event["data"]) for event in self.store.events(session["id"], 0, -1)]
+            smaller = [compact(update) for update in updates]
+            if smaller != updates:
+                self.store.replace_events(session["id"], [update for update in smaller if update.get("sessionUpdate") != "_yond/history_replaced"])
+        self.store.set_meta("compact", "1")
+        self.store.db.execute("VACUUM")
+
     def _keep_mark(self, id: str) -> None:
         """After a turn of ours: what the agent has now is what we have. Unless a terminal may have had a hand in it."""
         if id in self._look_for_terminals():
@@ -405,7 +419,7 @@ class Hub:
             case "available_commands_update":
                 pass  # long, repeated on every load, and no client shows them yet
             case _ if id in self._importing:
-                self._importing[id].append(update)
+                self._importing[id].append(compact(update))
             case _ if session["imported"]:
                 self._append(id, update)
 
@@ -438,7 +452,7 @@ class Hub:
                 future.set_result({"outcome": "cancelled"})
 
     def _append(self, id: str, update: dict) -> None:
-        self.store.append(id, update)
+        self.store.append(id, compact(update))
         self._wake(id)
 
     def _wake(self, id: str) -> None:

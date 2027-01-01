@@ -20,6 +20,16 @@ class ConversationTest {
         conversation.apply(Update.Changed(Session("s", "/p", "T", "", lastSeq, running, permissions)))
     private fun <T> item(index: Int) = @Suppress("UNCHECKED_CAST") (conversation.items[index] as T)
 
+    @Test fun partsOfAFileAreOneDiff() {
+        val conversation = Conversation("/p")
+        fun part(path: String, line: Int) = """{"type":"diff","path":"$path","oldText":"a\nb","newText":"a\nc","_meta":{"oldLine":$line,"newLine":${line + 1}}}"""
+        val call = """{"sessionUpdate":"tool_call","toolCallId":"1","kind":"edit","content":[${part("/p/a", 10)},${part("/p/a", 50)},${part("/p/b", 1)}]}"""
+        conversation.apply(Update.Event(1, Json.parseToJsonElement(call).jsonObject))
+        val diffs = (conversation.items.single() as ToolCall).diffs
+        assertEquals(listOf("/p/a" to 2, "/p/b" to 1), diffs.map { it.path to it.added })
+        assertEquals(listOf(listOf(11, 11, 12), listOf(51, 51, 52)), diffs[0].hunks().map { hunk -> hunk.map { it.number } })
+    }
+
     @Test fun startsOverInTheMiddle() {
         val conversation = Conversation("/p")
         fun add(seq: Long, json: String) = conversation.apply(Update.Event(seq, Json.parseToJsonElement(json).jsonObject))
@@ -70,7 +80,7 @@ class ConversationTest {
             {"type":"diff","path":"/p/a","oldText":"1\n2\n3\n4\n","newText":"1\nx\ny\n4\n"},{"type":"diff","path":"/p/b","newText":"n\n"}]}""")
         val (a, b) = item<ToolCall>(0).diffs
         assertEquals(listOf("/p/a", 2, 2), listOf(a.path, a.added, a.removed))
-        assertEquals(listOf("/p/b", null, 1, 0), listOf(b.path, b.old, b.added, b.removed))
+        assertEquals(listOf("/p/b", null, 1, 0), listOf(b.path, b.parts.single().old, b.added, b.removed))
     }
 
     @Test fun tellsWhatChanged() {

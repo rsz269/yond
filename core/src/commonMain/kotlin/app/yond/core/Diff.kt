@@ -1,19 +1,31 @@
 package app.yond.core
 
-/** A file, before and after. No [old] text means that it is new, or that the agent did not say. */
-class Diff(val path: String, val old: String?, val new: String) {
+/** A file, before and after, or only those [parts] of it where it has changed. */
+class Diff(val path: String, val parts: List<Part>) {
+    constructor(path: String, old: String?, new: String) : this(path, listOf(Part(old, new)))
+
+    /** Begins at these lines. No [old] text means that the file is new, or that the agent did not say. */
+    class Part(val old: String?, val new: String, val oldLine: Int = 1, val newLine: Int = 1) {
+        internal val lines: List<Line> by lazy(LazyThreadSafetyMode.NONE) {
+            val lines = compare(split(old.orEmpty()), split(new))
+            if (oldLine == 1 && newLine == 1) lines
+            else lines.map { it.copy(number = it.number - 1 + if (it.kind == Kind.REMOVED) oldLine else newLine) }
+        }
+    }
+
+    val isNew get() = parts.all { it.old == null }
     enum class Kind { SAME, REMOVED, ADDED }
 
     /** [number] is the line's in the new file, or in the old one if it was removed. */
     data class Line(val kind: Kind, val number: Int, val text: String)
 
-    private val lines: List<Line> by lazy(LazyThreadSafetyMode.NONE) { compare(split(old.orEmpty()), split(new)) }
-
-    val added get() = lines.count { it.kind == Kind.ADDED }
-    val removed get() = lines.count { it.kind == Kind.REMOVED }
+    val added get() = parts.sumOf { part -> part.lines.count { it.kind == Kind.ADDED } }
+    val removed get() = parts.sumOf { part -> part.lines.count { it.kind == Kind.REMOVED } }
 
     /** The changes, each with up to [context] unchanged lines around it. Those that are close are together. */
-    fun hunks(context: Int = 2): List<List<Line>> {
+    fun hunks(context: Int = 2): List<List<Line>> = parts.flatMap { hunks(it.lines, context) }
+
+    private fun hunks(lines: List<Line>, context: Int): List<List<Line>> {
         val hunks = ArrayList<List<Line>>()
         var i = 0
         while (true) {

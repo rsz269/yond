@@ -13,6 +13,12 @@ class DiffTest {
         diff.hunks(context).joinToString("|") { hunk -> hunk.joinToString(",") { "${it.number}${signs[it.kind]}${it.text}" } }
     private fun lines(vararg lines: Any) = lines.joinToString("") { "$it\n" }
 
+    @Test fun parts() {
+        val diff = Diff("", listOf(Diff.Part("a\nb\nc", "a\nx\nc", 10, 10), Diff.Part("d", "d\ne", 50, 50), Diff.Part("f\ng", "g", 90, 91)))
+        assertEquals("10 a,11-b,11+x,12 c|50 d,51+e|90-f,91 g", show(diff))
+        assertEquals(2 to 2, diff.added to diff.removed)
+    }
+
     @Test fun hunks() {
         val old = (1..20).toList()
         val new = old.map { if (it == 3) "x" else "$it" }.filter { it != "15" }

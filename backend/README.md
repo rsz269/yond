@@ -95,7 +95,7 @@ instead: the same protocol over plain `ws://`, with no pairing.
 
 | Method | |
 |---|---|
-| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}`, `_yond/history_replaced` (drop all events before this one) |
+| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}`, `_yond/history_replaced` (drop all events before this one). Diffs of existing files have only what has changed: one for each place, with `_meta: {oldLine, newLine}` |
 | `_yond/session/changed {session}`, `_yond/session/deleted {sessionId}` | For every session, subscribed or not |
 | `_yond/agent {ready, ...}` | The agent went up or down |
 
