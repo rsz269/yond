@@ -1,0 +1,27 @@
+package = app.yond.openssl
+---
+// The few functions we use, declared here so that building does not need OpenSSL's headers.
+// They are part of OpenSSL 3's stable interface.
+typedef struct ssl_ctx_st SSL_CTX;
+typedef struct ssl_st SSL;
+typedef struct ssl_method_st SSL_METHOD;
+typedef struct x509_st X509;
+typedef struct evp_md_st EVP_MD;
+
+const SSL_METHOD *TLS_client_method(void);
+SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
+void SSL_CTX_free(SSL_CTX *ctx);
+long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
+SSL *SSL_new(SSL_CTX *ctx);
+void SSL_free(SSL *ssl);
+int SSL_set_fd(SSL *ssl, int fd);
+int SSL_connect(SSL *ssl);
+int SSL_read(SSL *ssl, void *buf, int num);
+int SSL_write(SSL *ssl, const void *buf, int num);
+int SSL_get_error(const SSL *ssl, int ret);
+X509 *SSL_get1_peer_certificate(const SSL *ssl);
+void X509_free(X509 *a);
+int X509_digest(const X509 *data, const EVP_MD *type, unsigned char *md, unsigned int *len);
+const EVP_MD *EVP_sha256(void);
+void ERR_clear_error(void);
+unsigned char *SHA1(const unsigned char *d, unsigned long n, unsigned char *md);

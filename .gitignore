@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+*.iml
+local.properties
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/

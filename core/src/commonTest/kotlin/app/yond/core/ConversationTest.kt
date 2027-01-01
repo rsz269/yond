@@ -1,0 +1,143 @@
+package app.yond.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+
+/** With events in the form agy 1.6.6 sends them. */
+class ConversationTest {
+    private val conversation = Conversation()
+    private var seq = 0L
+
+    private fun add(json: String) = conversation.apply(Update.Event(++seq, Json.parseToJsonElement(json).jsonObject))
+    private fun say(text: String, id: String = "step-1", kind: String = "agent_message") =
+        add("""{"sessionUpdate":"${kind}_chunk","messageId":"$id","content":{"type":"text","text":"$text"}}""")
+    private fun changed(lastSeq: Long, running: Boolean, permissions: Int = 0) =
+        conversation.apply(Update.Changed(Session("s", "/p", "T", "", lastSeq, running, permissions)))
+    private fun <T> item(index: Int) = @Suppress("UNCHECKED_CAST") (conversation.items[index] as T)
+
+    @Test fun messages() {
+        say("do it", "m1", "user_message")
+        say("hm", kind = "agent_thought")
+        say("a")
+        say("b")
+        add("""{"sessionUpdate":"usage_update","used":1}""")
+        say("c")
+        say("d", "step-2")
+        add("""{"sessionUpdate":"user_message_chunk","messageId":"m2","content":{"type":"image","data":"x"}}""")
+        assertEquals(
+            listOf("USER do it", "THOUGHT hm", "AGENT abc", "AGENT d", "USER [image]"),
+            conversation.items.map { it as Message; "${it.role} ${it.text}" },
+        )
+        assertTrue(conversation.has("m1") && conversation.has("m2"))
+        assertFalse(conversation.has("step-1"))
+    }
+
+    @Test fun commands() {
+        val call = """"toolCallId":"c1","name":"run_command","kind":"execute","title":"ls","rawInput":{"CommandLine":"ls -l"}"""
+        changed(9, running = true)
+        add("""{"sessionUpdate":"tool_call",$call,"status":"in_progress"}""")
+        val tool = item<ToolCall>(0)
+        assertEquals(ToolCall.Status.RUNNING, tool.status)
+        assertFalse(conversation.isFinal(0))
+        add("""{"sessionUpdate":"tool_call_update",$call,"status":"completed","rawOutput":{"exit_code":2},
+            "content":[{"type":"content","content":{"type":"text","text":"Command exited with code 2.\n\nCommand output:\nno\r\n"}}]}""")
+        assertTrue(conversation.isFinal(0))
+        assertEquals(listOf<Any?>("ls", "ls -l", "no\r\n", 2), listOf(tool.title, tool.command, tool.output, tool.exitCode))
+        assertEquals(1, conversation.items.size)
+        add("""{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"failed"}""") // only what changed
+        assertEquals("ls" to ToolCall.Status.FAILED, tool.title to tool.status)
+    }
+
+    @Test fun edits() {
+        add("""{"sessionUpdate":"tool_call","toolCallId":"c","kind":"edit","status":"completed","content":[
+            {"type":"diff","path":"/p/a","oldText":"1\n2\n3\n4\n","newText":"1\nx\ny\n4\n"},{"type":"diff","path":"/p/b","newText":"n\n"}]}""")
+        val (a, b) = item<ToolCall>(0).diffs
+        assertEquals(listOf("2", "3") to listOf("x", "y"), a.changed)
+        assertEquals(emptyList<String>() to listOf("n"), b.changed)
+    }
+
+    @Test fun repeatedLinesInEdits() {
+        assertEquals(emptyList<String>() to listOf("a"), Diff("", "a\na\n", "a\na\na\n").changed)
+        assertEquals(listOf("a") to emptyList(), Diff("", "a\na\n", "a\n").changed)
+        assertEquals(emptyList<String>() to emptyList(), Diff("", "a\n", "a\n").changed)
+    }
+
+    @Test fun plans() {
+        add("""{"sessionUpdate":"tool_call","toolCallId":"c","name":"update_steps","rawInput":{"steps":[
+            {"status":"done","title":"one"},{"status":"in_progress","title":"two"},{"status":"pending","title":"three"}]}}""")
+        assertEquals(listOf("one DONE", "two RUNNING", "three WAITING"), conversation.plan.map { "${it.title} ${it.status}" })
+        assertEquals(0, conversation.items.size)
+        add("""{"sessionUpdate":"plan","entries":[{"content":"x","priority":"high","status":"completed"}]}""")
+        assertEquals("x DONE", conversation.plan.single().let { "${it.title} ${it.status}" })
+    }
+
+    private fun ask(id: String) = add("""{"sessionUpdate":"_yond/permission_requested","requestId":"$id","toolCall":{"title":"rm"},"options":[
+        {"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}""")
+
+    @Test fun permissions() {
+        ask("r1")
+        ask("r2")
+        val request = conversation.waiting!!
+        assertEquals("r1 rm Allow true Deny false", request.run { "$requestId ${call.title} " + options.joinToString(" ") { "${it.name} ${it.allows}" } })
+        add("""{"sessionUpdate":"_yond/permission_resolved","requestId":"r1","outcome":{"outcome":"selected","optionId":"deny"}}""")
+        assertEquals("Deny", request.answer?.name)
+        assertEquals("r2", conversation.waiting?.requestId)
+        add("""{"sessionUpdate":"_yond/permission_resolved","requestId":"r2","outcome":{"outcome":"cancelled"}}""")
+        assertNull(conversation.waiting)
+    }
+
+    @Test fun permissionsNobodyWaitsForAnyMore() { // the daemon was killed
+        ask("r1")
+        changed(1, running = true, permissions = 1)
+        assertEquals("r1", conversation.waiting?.requestId)
+        ask("r2")
+        changed(1, running = true) // from before r2
+        assertEquals("r2", conversation.waiting?.requestId)
+        changed(2, running = false)
+        assertNull(conversation.waiting)
+    }
+
+    @Test fun aTurnEndsOnlyWithItsLastWords() {
+        changed(0, running = false)
+        assertTrue(conversation.complete)
+        changed(1, running = true)
+        say("a")
+        assertFalse(conversation.isFinal(0))
+        changed(2, running = false) // overtakes the event
+        assertTrue(conversation.running)
+        say("b")
+        assertFalse(conversation.running)
+        assertTrue(conversation.isFinal(0))
+    }
+
+    @Test fun completeOnceTheHistoryIsHere() {
+        changed(2, running = false)
+        say("a")
+        assertFalse(conversation.complete)
+        say("b")
+        assertTrue(conversation.complete)
+        conversation.apply(Update.Reset)
+        assertEquals(0, conversation.items.size)
+        assertFalse(conversation.complete)
+    }
+
+    @Test fun endings() {
+        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"end_turn"}""")
+        assertEquals(0, conversation.items.size)
+        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"error","error":{"code":1,"message":"quota"}}""")
+        assertEquals("error quota", item<Ending>(0).run { "$reason $error" })
+    }
+
+    @Test fun nonsenseIsIgnored() {
+        for (json in listOf("{}", """{"sessionUpdate":"new_thing"}""", """{"sessionUpdate":"tool_call"}""", """{"sessionUpdate":5}""",
+            """{"sessionUpdate":"plan","entries":"x"}""", """{"sessionUpdate":"_yond/permission_requested"}""")) add(json)
+        assertEquals(0, conversation.items.size)
+        add("""{"sessionUpdate":"tool_call","toolCallId":"c","content":["x",{"type":"diff"}],"rawInput":"text","status":"new"}""")
+        assertEquals(1, conversation.items.size)
+    }
+}

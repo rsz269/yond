@@ -1,0 +1,210 @@
+package app.yond.core
+
+import app.yond.core.ConnectionException.Reason
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+/** Stays connected to a daemon until [close], or until [scope] ends. */
+class Client(
+    private val endpoint: Endpoint,
+    scope: CoroutineScope,
+    private val retryDelaysMs: List<Long> = listOf(500, 1_000, 2_000, 5_000, 10_000, 30_000),
+) {
+    sealed interface State {
+        data object Connecting : State
+        data class Connected(val banner: Banner) : State
+
+        /** If [final], trying again is pointless, and so everything fails with the same [reason]. */
+        data class Offline(val reason: Reason, val final: Boolean) : State
+    }
+
+    private class Link(val state: State, val socket: RpcSocket? = null)
+
+    /** What a follower receives: updates, and the end of each connection. */
+    private sealed interface Delivery {
+        class Of(val update: Update) : Delivery
+        class Lost(val socket: RpcSocket) : Delivery
+    }
+
+    private val link = MutableStateFlow(Link(State.Connecting))
+    private val followers = MutableStateFlow(emptyMap<String, Channel<Delivery>>())
+    private val job = scope.launch { stayConnected() }
+
+    val state: Flow<State> = link.map { it.state }.distinctUntilChanged()
+
+    fun close() = job.cancel()
+
+    suspend fun sessions(): List<Session> =
+        socket().call("session/list").list("sessions").orEmpty().mapNotNull { Session.fromJson(it as? JsonObject) }
+
+    /** Starts a conversation in a folder on the daemon's computer. */
+    suspend fun newSession(cwd: String): Session {
+        val answer = socket().call("session/new", buildJsonObject { put("cwd", cwd) })
+        return Session.fromJson(answer.obj("session")) ?: throw ConnectionException(Reason.PROTOCOL, "unexpected answer")
+    }
+
+    /**
+     * The conversation from the event after [after] on, and then as it goes on, across lost connections.
+     * No event is missing or comes twice. One follower per conversation at a time.
+     */
+    fun follow(id: String, after: Long = 0): Flow<Update> = flow {
+        val deliveries = Channel<Delivery>(Channel.UNLIMITED) // or a slow follower would hold up everything else
+        followers.update {
+            check(id !in it) { "already followed" }
+            it + (id to deliveries)
+        }
+        var seq = after
+        var socket: RpcSocket? = null
+        try {
+            while (true) {
+                socket = socket(otherThan = socket)
+                val answer = try {
+                    socket.call("_yond/session/subscribe", params(id) { put("after", seq) })
+                } catch (_: ConnectionException) {
+                    continue
+                }
+                if (answer.text("reset") == "true") {
+                    seq = 0
+                    emit(Update.Reset)
+                }
+                Session.fromJson(answer.obj("session"))?.let { emit(Update.Changed(it)) }
+                for (delivery in deliveries) {
+                    if (delivery is Delivery.Lost && delivery.socket === socket) break
+                    val update = (delivery as? Delivery.Of)?.update ?: continue
+                    if (update is Update.Event) {
+                        if (update.seq <= seq) continue
+                        seq = update.seq
+                    }
+                    emit(update)
+                }
+            }
+        } finally {
+            followers.update { it - id }
+            withContext(NonCancellable) {
+                try {
+                    if (socket != null && link.value.socket === socket) socket.call("_yond/session/unsubscribe", params(id))
+                } catch (_: ConnectionException) {
+                } catch (_: RpcException) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Sends a message, however long it takes to get a connection, and returns when the agent is done with it.
+     * An [RpcException] means that it did not arrive. What comes of it is told to followers, with [messageId],
+     * a new unique one.
+     */
+    suspend fun send(id: String, text: String, messageId: String) {
+        val params = params(id) {
+            put("messageId", messageId) // the daemon ignores what it already has, so we can repeat it
+            putJsonArray("prompt") {
+                addJsonObject {
+                    put("type", "text")
+                    put("text", text)
+                }
+            }
+        }
+        persistently { it.call("session/prompt", params) }
+    }
+
+    /** Stops what the agent is doing. */
+    suspend fun cancel(id: String) {
+        // Not later: by then it might be doing something else.
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        socket.call("session/cancel", params(id))
+    }
+
+    /** Does nothing if the request has been answered already. */
+    suspend fun answer(id: String, requestId: String, optionId: String) {
+        val params = params(id) {
+            put("requestId", requestId)
+            put("optionId", optionId)
+        }
+        try {
+            persistently { it.call("_yond/permission/answer", params) }
+        } catch (e: RpcException) {
+            if (e.code != NOT_FOUND) throw e
+        }
+    }
+
+    private suspend fun stayConnected() {
+        var failures = 0
+        while (true) {
+            var socket: RpcSocket? = null
+            val reason = try {
+                socket = RpcSocket.open(endpoint, ::deliver)
+                val banner = socket.banner()
+                failures = 0
+                link.value = Link(State.Connected(banner), socket)
+                socket.awaitEnd().reason
+            } catch (e: ConnectionException) {
+                e.reason
+            } catch (_: RpcException) {
+                Reason.PROTOCOL
+            } finally {
+                withContext(NonCancellable) { socket?.close() }
+            }
+            val final = reason == Reason.NOT_PAIRED || reason == Reason.WRONG_CERTIFICATE
+            link.value = Link(State.Offline(reason, final))
+            if (socket != null) followers.value.values.forEach { it.trySend(Delivery.Lost(socket)) }
+            if (final) return
+            delay(retryDelaysMs[minOf(failures++, retryDelaysMs.lastIndex)])
+        }
+    }
+
+    private fun deliver(method: String, params: JsonObject) {
+        val (id, update) = when (method) {
+            "session/update" -> {
+                val data = params.obj("update") ?: return
+                params.text("sessionId") to Update.Event(params.obj("_meta").long("seq") ?: return, data)
+            }
+            "_yond/session/changed" -> Session.fromJson(params.obj("session"))?.let { it.id to Update.Changed(it) } ?: return
+            "_yond/session/deleted" -> params.text("sessionId") to Update.Deleted
+            else -> return
+        }
+        followers.value[id]?.trySend(Delivery.Of(update))
+    }
+
+    /** The connection, once there is one. */
+    private suspend fun socket(otherThan: RpcSocket? = null): RpcSocket {
+        val found = link.first { (it.socket != null && it.socket !== otherThan) || (it.state as? State.Offline)?.final == true }
+        return found.socket ?: throw ConnectionException((found.state as State.Offline).reason)
+    }
+
+    private suspend fun persistently(call: suspend (RpcSocket) -> Unit) {
+        var socket: RpcSocket? = null
+        while (true) {
+            socket = socket(otherThan = socket)
+            try {
+                return call(socket)
+            } catch (_: ConnectionException) {
+            }
+        }
+    }
+
+    private fun params(id: String, more: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) = buildJsonObject {
+        put("sessionId", id)
+        more()
+    }
+
+    private companion object {
+        const val NOT_FOUND = -32002
+    }
+}

@@ -1,0 +1,74 @@
+# yondd
+
+Runs an [ACP](https://agentclientprotocol.com) coding agent and lets paired phones talk to it. For now the
+agent is `agy acp`.
+
+It adds what ACP over stdio lacks for use from a phone:
+
+- **The agent stays up.** It is restarted when it exits or stops answering; conversations continue in the
+  new process. A turn that was cut off is marked as interrupted, not repeated.
+- **Turns do not need the phone.** They go on when it disconnects, and permission requests wait for it.
+- **Everything is recorded** as numbered events, so a phone asks only for what it missed.
+- **Only paired devices get in**, over TLS. Programs of the same user on the same computer need no pairing.
+
+## Use
+
+    uv run yondd run        # listens on port 7458, on all addresses
+    uv run yondd pair       # shows a QR code and link for the phone
+    uv run yondd devices
+    uv run yondd revoke ID
+
+`yondd.service` runs it as a systemd user service. Data is in `~/.local/share/yond`, or `$YOND_HOME`.
+
+**A paired phone can make the agent run commands on this computer.** Pair only your own, and revoke lost ones.
+
+## Tests
+
+    uv run pytest                                      # a fake agent, a few seconds
+    YOND_LIVE=1 uv run pytest tests/test_live.py     # the real agy; uses a little quota
+
+## Protocol
+
+JSON-RPC 2.0 over one WebSocket (`wss://`), in both directions. Methods and data are ACP's where ACP has
+them; our own start with `_yond/`.
+
+**Pairing.** The link is `yond://pair?host=HOST:PORT&code=CODE&fp=FINGERPRINT`. The daemon's certificate is
+self-signed: the client must check that its SHA-256 (of the DER form, in hex) equals `fp`, and nothing else
+about it, on every connection. Connected without an `Authorization` header, a client can only call
+`_yond/pair {code, name}`, which answers `{token, serverId, serverName}`; the connection is then ready for
+use. Codes work once, within 5 minutes. Later connections send `Authorization: Bearer TOKEN`; a 401 (or close
+code 4401) means the device is no longer paired.
+
+**On the same computer**, programs of the same user can use the UNIX socket `yondd.sock` in the data folder
+instead: the same protocol over plain `ws://`, with no pairing.
+
+**Calls**
+
+| Method | |
+|---|---|
+| `initialize` | Describes the daemon and agent. `_meta`: `serverId`, `serverName`, `agent: {ready, name, version}` |
+| `session/list` | All sessions, also those started with `agy` elsewhere. `_meta`: `lastSeq`, `running`, `pendingPermissions` |
+| `session/new {cwd}` | Answers like subscribe |
+| `session/prompt {sessionId, prompt, messageId?}` | Answers `{stopReason, error?}` when the turn ends; an error answer means the prompt was not recorded. During a turn, steers it. `messageId`, chosen by the client, comes back in the recorded message. Sending one again does nothing if it had arrived, so after a disconnect clients just resend |
+| `session/cancel {sessionId}` | |
+| `session/set_mode`, `session/set_model`, `session/set_config_option` | Passed to the agent |
+| `_yond/session/subscribe {sessionId, after?}` | Streams events numbered above `after`, old and new. Answers `{session, modes, models, configOptions, reset}`. If `reset`, drop what you have cached: the stream starts from 1 |
+| `_yond/session/unsubscribe {sessionId}` | |
+| `_yond/session/delete {sessionId}` | Deletes the daemon's record and hides the session. `agy` keeps its own copy: ACP cannot delete it |
+| `_yond/permission/answer {sessionId, requestId, optionId}` | The first answer counts |
+
+**Notifications**
+
+| Method | |
+|---|---|
+| `session/update {sessionId, update, _meta: {seq, ts}}` | An event of a subscribed session. Apart from ACP's own updates: `_yond/turn_ended {stopReason, error?}`, `_yond/permission_requested {requestId, toolCall, options}`, `_yond/permission_resolved {requestId, outcome}` |
+| `_yond/session/changed {session}`, `_yond/session/deleted {sessionId}` | For every session, subscribed or not |
+| `_yond/agent {ready, ...}` | The agent went up or down |
+
+**Errors** besides JSON-RPC's and the agent's own: -32002 not found, -32010 agent unavailable, -32011 not paired.
+
+## Known limits
+
+- A session's history is imported from `agy` once. What is later added to it from a terminal is known to the
+  agent but does not show up here.
+- One agent process serves all sessions, so a crash interrupts every running turn.

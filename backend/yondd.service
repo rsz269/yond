@@ -1,0 +1,17 @@
+# A systemd user service. To install:
+#   uv tool install ./backend
+#   cp backend/yondd.service ~/.config/systemd/user/
+#   systemctl --user enable --now yondd
+#   loginctl enable-linger    # optional: keeps it running while you are logged out
+[Unit]
+Description=yond daemon
+
+[Service]
+ExecStart=%h/.local/bin/yondd run
+# The agent and the commands it runs see this PATH, not your shell's.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

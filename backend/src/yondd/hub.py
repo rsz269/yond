@@ -1,0 +1,289 @@
+"""
+The sessions: what happens in them is written to the store as numbered events, which clients read.
+
+An event is an ACP session/update, or one of our own:
+    _yond/turn_ended            stopReason, or error
+    _yond/permission_requested  requestId, toolCall, options
+    _yond/permission_resolved   requestId, outcome
+"""
+
+import asyncio
+import json
+import logging
+import os
+import uuid
+from collections import defaultdict
+from collections.abc import Callable, Coroutine
+
+from . import rpc
+from .agent import Agent, AgentUnavailable
+from .rpc import RpcError
+from .store import Store, now
+
+log = logging.getLogger("yondd.hub")
+
+CONFIG_KEYS = ("models", "modes", "configOptions")
+FORWARDED = {"session/set_mode", "session/set_model", "session/set_config_option"}
+
+
+class Hub:
+    def __init__(self, store: Store, command: list[str], **agent_options):
+        self.store = store
+        self.agent = Agent(command, on_update=self._on_update, on_request=self._on_request, on_state=self._on_agent_state, **agent_options)
+        self.listeners: set[Callable[[str | None], None]] = set()  # called with a session id, or None for the agent
+        self._loaded: dict[str, int] = {}  # session id -> the agent generation that has it open
+        self._importing: set[str] = set()
+        self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._new_events: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
+        self._tasks: set[asyncio.Task] = set()
+        # Turns that were running when the daemon last stopped.
+        for session in store.sessions():
+            if session["open_turns"]:
+                store.append(session["id"], {"sessionUpdate": "_yond/turn_ended", "stopReason": "interrupted"})
+                store.update_session(session["id"], open_turns=0)
+
+    async def run(self) -> None:
+        try:
+            await self.agent.run()
+        finally:
+            # The agent is gone, so the turns end now; let them write that down.
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    # Reading
+
+    def summary(self, id: str) -> dict | None:
+        session = self.store.session(id)
+        return session and {
+            "sessionId": id,
+            "cwd": session["cwd"],
+            "title": session["title"],
+            "updatedAt": session["updated_at"],
+            "_meta": {
+                "lastSeq": self.store.last_seq(id),
+                "running": session["open_turns"] > 0,
+                "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
+            },
+        }
+
+    async def list_sessions(self) -> list[dict]:
+        """All sessions, including those started outside yond. Answers from memory if the agent is down."""
+        if self.agent.ready:
+            try:
+                cursor = None
+                while True:
+                    page = await self.agent.request("session/list", {"cursor": cursor} if cursor else {}, timeout=10)
+                    for found in page.get("sessions", []):
+                        self.store.add_session(found["sessionId"], found["cwd"], title=found.get("title"), updated_at=found.get("updatedAt"))
+                    cursor = page.get("nextCursor")
+                    if not cursor:
+                        break
+            except (RpcError, TimeoutError) as exc:
+                log.warning("could not list the agent's sessions: %s", exc or "timeout")
+        return [summary for session in self.store.sessions() if (summary := self.summary(session["id"]))]
+
+    async def open(self, id: str) -> dict:
+        """Makes sure the session's history is in the store, and describes the session."""
+        if not self._require(id)["imported"]:
+            await self._load(id)
+        return {"session": self.summary(id), **json.loads(self._require(id)["config"])}
+
+    async def wait_for_events(self, id: str, after: int) -> None:
+        """Returns when there may be events after `after`, or the session is gone."""
+        if self.store.last_seq(id) <= after:
+            await self._new_events[id].wait()
+
+    # Acting
+
+    async def new_session(self, cwd: str) -> dict:
+        if not os.path.isabs(cwd) or not os.path.isdir(cwd):
+            raise RpcError(rpc.INVALID_PARAMS, f"Not a folder on this computer: {cwd}")
+        answer = await self.agent.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
+        id = answer["sessionId"]
+        self.store.add_session(id, cwd, imported=True)
+        self._loaded[id] = self.agent.generation
+        self._keep_config(id, answer)
+        self._changed(id)
+        return await self.open(id)
+
+    async def prompt(self, id: str, prompt: list[dict], message_id: str | None = None) -> dict:
+        """
+        Runs a turn and returns how it ended. The turn does not depend on the caller: cancelling this leaves it
+        running. A prompt sent during a turn goes to the agent as well, which works it into what it is doing.
+        Raises only if the prompt was not recorded. One that already was, by its message id, is not run again.
+        """
+        task = asyncio.create_task(self._prompt(id, prompt, message_id))
+        self._keep(task)
+        return await asyncio.shield(task)
+
+    async def _prompt(self, id: str, prompt: list[dict], message_id: str | None) -> dict:
+        await self._load(id)
+        if message_id and self.store.has_message(id, message_id):
+            return {}
+        message_id = message_id or str(uuid.uuid4())
+        for block in prompt:  # the agent does not echo these
+            self._append(id, {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block})
+        self._count_turn(id, +1)
+        ended: dict = {"stopReason": "interrupted"}
+        try:
+            answer = await self.agent.request("session/prompt", {"sessionId": id, "prompt": prompt})
+            ended = {"stopReason": answer.get("stopReason")}
+            return answer
+        except RpcError as exc:
+            ended = {"stopReason": "interrupted" if isinstance(exc, AgentUnavailable) else "error", "error": exc.to_json()}
+            return ended
+        finally:
+            if self.store.session(id):
+                self._append(id, {"sessionUpdate": "_yond/turn_ended", **ended})
+                self._count_turn(id, -1)
+
+    async def cancel(self, id: str) -> None:
+        self._require(id)
+        self._cancel_permissions(id)
+        if self._is_loaded(id):
+            await self.agent.notify("session/cancel", {"sessionId": id})
+
+    async def forward(self, method: str, params: dict) -> dict:
+        """Settings the agent handles by itself."""
+        id = params["sessionId"]
+        await self._load(id)
+        answer = await self.agent.request(method, params, timeout=60)
+        if method == "session/set_mode":
+            config = json.loads(self._require(id)["config"])
+            if modes := config.get("modes"):
+                modes["currentModeId"] = params.get("modeId")
+                self.store.update_session(id, config=config)
+        self._keep_config(id, answer)
+        self._changed(id)
+        return answer
+
+    def answer_permission(self, id: str, request_id: str, option_id: str) -> None:
+        owner, options, future = self._permissions.get(request_id, (None, [], None))
+        if owner != id or future is None or future.done():
+            raise RpcError(rpc.NOT_FOUND, "This request has already been answered or has ended.")
+        if option_id not in [option.get("optionId") for option in options]:
+            raise RpcError(rpc.INVALID_PARAMS, f"Not one of the options: {option_id}")
+        future.set_result({"outcome": "selected", "optionId": option_id})
+
+    async def delete(self, id: str) -> None:
+        """Forgets a session. The agent keeps its own copy, which it has no way to delete, but it is never shown again."""
+        await self.cancel(id)
+        self.store.delete_session(id)
+        if self._loaded.pop(id, None) == self.agent.generation and self.agent.ready:
+            try:
+                await self.agent.request("session/close", {"sessionId": id}, timeout=10)
+            except (RpcError, TimeoutError) as exc:
+                log.warning("could not close session: %s", exc or "timeout")
+        self._wake(id)
+        self._changed(id)
+
+    # Internals
+
+    def _require(self, id: str):
+        if session := self.store.session(id):
+            return session
+        raise RpcError(rpc.NOT_FOUND, f"No such session: {id}")
+
+    def _is_loaded(self, id: str) -> bool:
+        return self.agent.ready and self._loaded.get(id) == self.agent.generation
+
+    async def _load(self, id: str) -> None:
+        """Opens the session in the running agent process, importing its history if we do not have it."""
+        async with self._locks[id]:
+            session = self._require(id)
+            if self._is_loaded(id):
+                return
+            params = {"sessionId": id, "cwd": session["cwd"], "mcpServers": []}
+            if session["imported"]:
+                answer = await self.agent.request("session/resume", params, timeout=120)
+            else:
+                self.store.clear_events(id)  # what an interrupted import left
+                self._importing.add(id)
+                try:
+                    answer = await self.agent.request("session/load", params, timeout=300)  # replays every update
+                except TimeoutError:
+                    raise AgentUnavailable("The agent took too long to load the conversation.") from None
+                finally:
+                    self._importing.discard(id)
+                self.store.update_session(id, imported=1)
+            self._loaded[id] = self.agent.generation
+            self._keep_config(id, answer)
+
+    def _keep_config(self, id: str, answer: dict) -> None:
+        if found := {key: answer[key] for key in CONFIG_KEYS if answer.get(key)}:
+            self.store.update_session(id, config=json.loads(self._require(id)["config"]) | found)
+
+    def _on_update(self, id: str, update: dict) -> None:
+        session = self.store.session(id)
+        if not session:
+            return
+        match update.get("sessionUpdate"):
+            case "session_info_update":
+                if update.get("title"):
+                    self.store.update_session(id, title=update["title"])
+                    self._changed(id)
+            case "available_commands_update":
+                pass  # long, repeated on every load, and no client shows them yet
+            case _ if session["imported"] or id in self._importing:
+                self._append(id, update)
+
+    async def _on_request(self, method: str, params: dict) -> dict:
+        if method != "session/request_permission":
+            raise RpcError(rpc.METHOD_NOT_FOUND, f"Not supported: {method}")
+        id, request_id = params["sessionId"], str(uuid.uuid4())
+        if not self.store.session(id):
+            return {"outcome": {"outcome": "cancelled"}}
+        future = asyncio.get_running_loop().create_future()
+        options = params.get("options", [])
+        self._permissions[request_id] = (id, options, future)
+        self._append(
+            id, {"sessionUpdate": "_yond/permission_requested", "requestId": request_id, "toolCall": params.get("toolCall"), "options": options}
+        )
+        self._changed(id)
+        outcome = {"outcome": "cancelled"}
+        try:
+            outcome = await future  # for as long as it takes; cancelled if the agent dies
+        finally:
+            del self._permissions[request_id]
+            if self.store.session(id):
+                self._append(id, {"sessionUpdate": "_yond/permission_resolved", "requestId": request_id, "outcome": outcome})
+                self._changed(id)
+        return {"outcome": outcome}
+
+    def _cancel_permissions(self, id: str) -> None:
+        for owner, _, future in self._permissions.values():
+            if owner == id and not future.done():
+                future.set_result({"outcome": "cancelled"})
+
+    def _append(self, id: str, update: dict) -> None:
+        self.store.append(id, update)
+        self._wake(id)
+
+    def _wake(self, id: str) -> None:
+        """Wakes everyone waiting now; later waiters get a fresh event."""
+        if event := self._new_events.pop(id, None):
+            event.set()
+
+    def _count_turn(self, id: str, change: int) -> None:
+        self.store.update_session(id, open_turns=self._require(id)["open_turns"] + change, updated_at=now())
+        self._changed(id)
+
+    def _changed(self, id: str) -> None:
+        for listener in list(self.listeners):
+            listener(id)
+
+    def _on_agent_state(self) -> None:
+        for listener in list(self.listeners):
+            listener(None)
+
+    def _keep(self, task: asyncio.Task) -> None:
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())  # reported to the caller, if still there
+
+
+def spawn(tasks: set[asyncio.Task], coroutine: Coroutine) -> asyncio.Task:
+    task = asyncio.create_task(coroutine)
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">yond</string>
+    <string name="threads_title">Conversations</string>
+    <string name="threads_empty">No conversations yet</string>
+    <string name="thread_empty">No messages yet</string>
+    <string name="status_running">Running</string>
+    <string name="status_needs_approval">Needs approval</string>
+    <string name="status_needs_input">Needs input</string>
+    <string name="status_failed">Failed</string>
+
+    <string name="pair_title">Pair with a T3 server</string>
+    <string name="pair_help">Run “t3 pair” on the computer where T3 runs, then paste the pairing URL or app link here. The code works once and expires after a few minutes.</string>
+    <string name="pair_hint">Pairing URL</string>
+    <string name="pair_button">Pair</string>
+    <string name="pair_busy">Pairing…</string>
+    <string name="unpair">Unpair</string>
+    <string name="unpair_title">Unpair from %1$s?</string>
+    <string name="unpair_message">This device forgets the server. To remove its entry there too, use Sharing &amp; access in T3\'s settings.</string>
+
+    <string name="state_unpaired">Not paired</string>
+    <string name="state_connecting">Connecting to %1$s…</string>
+    <string name="state_connected">Connected to %1$s</string>
+    <string name="state_offline">%1$s: %2$s</string>
+
+    <string name="failure_bad_link">That is not a T3 pairing URL.</string>
+    <string name="failure_unreachable">Could not reach the server.</string>
+    <string name="failure_not_t3">No T3 server answered at that address.</string>
+    <string name="failure_incompatible">This T3 server version is not supported.</string>
+    <string name="failure_rejected">The pairing code is wrong, used or expired. Create a new one.</string>
+    <string name="failure_pairing_lost">The pairing has ended. Pair again.</string>
+    <string name="failure_clock">This device\'s clock differs too much from the server\'s.</string>
+    <string name="failure_server">The server reported an error.</string>
+</resources>

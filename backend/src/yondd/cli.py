@@ -1,0 +1,120 @@
+import argparse
+import asyncio
+import logging
+import os
+import shlex
+import signal
+import socket
+from pathlib import Path
+from urllib.parse import urlencode
+
+import segno
+
+from . import tls
+from .hub import Hub
+from .server import start_local_server, start_server
+from .store import Store
+
+DEFAULT_PORT = 7458
+log = logging.getLogger("yondd")
+
+
+def home() -> Path:
+    path = Path(os.environ.get("YOND_HOME") or Path.home() / ".local/share/yond")
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return path
+
+
+def open_store() -> Store:
+    path = home() / "yondd.db"
+    path.touch(mode=0o600)
+    return Store(path)
+
+
+def lan_address() -> str:
+    """This computer's address on the network it reaches others through. Sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def pairing_link(address: str, port: int, code: str, fingerprint: str) -> str:
+    if ":" in address:
+        address = f"[{address}]"  # IPv6
+    return "yond://pair?" + urlencode({"host": f"{address}:{port}", "code": code, "fp": fingerprint}, safe=":")
+
+
+async def serve(args) -> None:
+    store = open_store()
+    context = tls.server_context(*tls.ensure_certificate(home()))
+    hub = Hub(store, shlex.split(args.agent))
+    server = await start_server(hub, args.host, args.port, context)
+    local = await start_local_server(hub, home() / "yondd.sock")  # after the port, which a second daemon fails to get
+    port = server.sockets[0].getsockname()[1]
+    store.set_meta("port", str(port))
+    log.info("listening on %s:%d; pair a phone with `yondd pair`", args.host, port)
+    running = asyncio.create_task(hub.run())
+    for stop in (signal.SIGINT, signal.SIGTERM):
+        asyncio.get_running_loop().add_signal_handler(stop, running.cancel)
+    try:
+        await running
+    except asyncio.CancelledError:
+        log.info("stopping")
+    finally:
+        for listening in (server, local):
+            listening.close()
+            await listening.wait_closed()
+
+
+def pair(args) -> None:
+    store = open_store()
+    port = int(store.get_meta("port") or DEFAULT_PORT)
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    except OSError:
+        print(f"Note: nothing is listening on port {port}; start the daemon with `yondd run`.\n")
+    cert, _ = tls.ensure_certificate(home())
+    link = pairing_link(args.address or lan_address(), port, store.create_pairing_code(), tls.fingerprint(cert))
+    segno.make(link, error="l").terminal(compact=True)
+    print(f"\n{link}\n\nScan the code with the phone, or paste the link into the app. It works once, within 5 minutes.")
+
+
+def devices(args) -> None:
+    for device in open_store().devices():
+        print(f"{device['id']}  {device['name']}  paired {device['created_at']}, last connected {device['last_seen'] or 'never'}")
+
+
+def revoke(args) -> None:
+    if not open_store().revoke(args.device):
+        raise SystemExit("No such device; see `yondd devices`.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="yondd", description="Keeps a coding agent running and lets paired phones talk to it.")
+    commands = parser.add_subparsers(required=True)
+
+    command = commands.add_parser("run", help="run the daemon")
+    command.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all)")
+    command.add_argument("--port", type=int, default=DEFAULT_PORT)
+    command.add_argument("--agent", default="agy acp", help="the ACP agent's command line (default: %(default)s)")
+    command.add_argument("--verbose", action="store_true")
+    command.set_defaults(run=lambda args: asyncio.run(serve(args)))
+
+    command = commands.add_parser("pair", help="create a link that pairs a phone")
+    command.add_argument("--address", help="this computer's address as the phone sees it (default: its LAN address)")
+    command.set_defaults(run=pair)
+
+    command = commands.add_parser("devices", help="list paired devices")
+    command.set_defaults(run=devices)
+
+    command = commands.add_parser("revoke", help="unpair a device, disconnecting it")
+    command.add_argument("device", help="its id")
+    command.set_defaults(run=revoke)
+
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("websockets").setLevel(logging.WARNING)
+    args.run(args)

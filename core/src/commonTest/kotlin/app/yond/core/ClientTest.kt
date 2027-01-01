@@ -1,0 +1,141 @@
+package app.yond.core
+
+import app.yond.core.ConnectionException.Reason
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+
+class ClientTest {
+    private val calls = ArrayList<String>()
+
+    /** What each connection answers, in order: gets the method, its params, and how to answer. Null refuses the connection. */
+    private fun test(
+        vararg connections: (FakeServer.(method: String, params: JsonObject?, answer: (String) -> Unit) -> Unit)?,
+        block: suspend CoroutineScope.(Client) -> Unit,
+    ) = runBlocking {
+        withTimeout(10_000) {
+            var count = 0
+            val client = Client(Endpoint("box", null) {
+                val serve = connections.getOrNull(count++) ?: throw ConnectionException(Reason.UNREACHABLE)
+                FakeServer { opcode, data ->
+                    if (opcode != 1) return@FakeServer
+                    val call = Json.parseToJsonElement(data.decodeToString()).jsonObject
+                    val method = call.text("method")!!
+                    val answer = { result: String -> send("""{"id":${call.text("id")},$result}""") }
+                    if (method == "initialize") {
+                        answer(""""result":{"agentInfo":{"version":"1"},"_meta":{"serverId":"S","serverName":"box","agent":{"ready":true}}}""")
+                    } else {
+                        calls += method
+                        serve(method, call.obj("params"), answer)
+                    }
+                }
+            }, this, retryDelaysMs = listOf(1))
+            try { block(client) } finally { client.close() }
+        }
+    }
+
+    private fun session(lastSeq: Int, running: Boolean = false) =
+        """{"sessionId":"s1","cwd":"/p","title":"T","updatedAt":"2026-01-01T00:00:00Z","_meta":{"lastSeq":$lastSeq,"running":$running,"pendingPermissions":0}}"""
+
+    private fun FakeServer.event(seq: Int, session: String = "s1") =
+        send("""{"method":"session/update","params":{"sessionId":"$session","update":{"n":$seq},"_meta":{"seq":$seq,"ts":0}}}""")
+
+    private suspend fun seqs(client: Client, until: Long) =
+        client.follow("s1").takeWhile { it !is Update.Event || it.seq < until }.toList().filterIsInstance<Update.Event>().map { it.seq }
+
+    @Test fun listsSessions() = test({ _, _, answer -> answer(""""result":{"sessions":[${session(7, running = true)},{"broken":1}]}""") }) { client ->
+        assertEquals(listOf(Session("s1", "/p", "T", "2026-01-01T00:00:00Z", 7, true, 0)), client.sessions())
+    }
+
+    @Test fun followsAcrossConnections() = test(
+        { _, params, answer ->
+            assertEquals(0, params.long("after"))
+            answer(""""result":{"session":${session(3)},"reset":false}""")
+            for (i in 1..2) event(i)
+            event(9, session = "other")
+            hangUp()
+        },
+        null, // not back yet
+        { method, params, answer ->
+            if (method == "_yond/session/subscribe") {
+                assertEquals(2, params.long("after"))
+                hangUp() // while we ask
+            } else answer(""""result":{}""")
+        },
+        { _, params, answer ->
+            answer(""""result":{"session":${session(5)},"reset":false}""")
+            if (params.long("after") == 2L) for (i in 2..5) event(i) // one we have
+        },
+    ) { client -> assertEquals(listOf(1L, 2L, 3L, 4L), seqs(client, until = 5)) }
+
+    @Test fun startsOverWhenTheDaemonDid() = test(
+        { _, _, answer ->
+            answer(""""result":{"session":${session(2)},"reset":false}""")
+            for (i in 1..2) event(i)
+            hangUp()
+        },
+        { _, _, answer ->
+            answer(""""result":{"session":${session(1)},"reset":true}""")
+            event(1)
+        },
+    ) { client ->
+        val seen = client.follow("s1").take(6).toList().map { if (it is Update.Event) it.seq else it::class.simpleName }
+        assertEquals(listOf<Any?>("Changed", 1L, 2L, "Reset", "Changed", 1L), seen)
+    }
+
+    @Test fun stopsFollowing() = test({ method, _, answer ->
+        answer(""""result":{"session":${session(1)}}""")
+        if (method == "_yond/session/subscribe") event(1)
+    }) { client ->
+        repeat(2) { client.follow("s1").first { it is Update.Event } }
+        assertEquals(listOf("subscribe", "unsubscribe", "subscribe", "unsubscribe"), calls.map { it.substringAfterLast("/") })
+    }
+
+    @Test fun messagesAreSentAgainWithTheSameId() {
+        val ids = ArrayList<String?>()
+        test(
+            { _, params, _ -> ids += params.text("messageId"); hangUp() },
+            null,
+            { _, params, answer -> ids += params.text("messageId"); answer(""""result":{}""") },
+        ) { client -> client.send("s1", "hello", "m1") }
+        assertEquals(listOf<String?>("m1", "m1"), ids)
+    }
+
+    @Test fun refusedMessagesAreNot() = test({ _, _, answer -> answer(""""error":{"code":-32010,"message":"no agent"}""") }) { client ->
+        assertEquals("no agent", assertFailsWith<RpcException> { client.send("s1", "hello", "m1") }.message)
+        assertEquals(1, calls.size)
+    }
+
+    @Test fun cancelIsNotSentLater() = test(null, null) { client ->
+        client.state.first { it is Client.State.Offline }
+        assertFailsWith<ConnectionException> { client.cancel("s1") }
+    }
+
+    @Test fun anAnswerThatCameTooLateIsFine() = test({ _, _, answer -> answer(""""error":{"code":-32002,"message":"answered"}""") }) { client ->
+        client.answer("s1", "r", "yes")
+    }
+
+    @Test fun givesUpWhenNoLongerPaired() = runBlocking {
+        withTimeout(10_000) {
+            var tries = 0
+            val client = Client(Endpoint("box", null) { tries++; FakeServer({ "HTTP/1.1 401 Unauthorized\r\n\r\n" }) }, this, listOf(1))
+            val following = async { assertFailsWith<ConnectionException> { client.follow("s1").toList() } }
+            assertEquals(Reason.NOT_PAIRED, assertFailsWith<ConnectionException> { client.sessions() }.reason)
+            assertEquals(Reason.NOT_PAIRED, following.await().reason)
+            assertEquals(Client.State.Offline(Reason.NOT_PAIRED, final = true), client.state.first())
+            assertTrue(tries == 1)
+        }
+    }
+}

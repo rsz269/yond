@@ -1,0 +1,121 @@
+"""An ACP agent for tests. Sessions live in $FAKE_AGENT_STATE, so they survive restarts, as agy's do."""
+
+import json
+import os
+import sys
+import threading
+import time
+
+PATH = os.environ["FAKE_AGENT_STATE"]
+state = json.load(open(PATH)) if os.path.exists(PATH) else {"sessions": {}, "starts": 0}
+state["starts"] += 1
+loaded, answers, lock = set(), {}, threading.Lock()
+cancelled = threading.Event()
+
+
+def save():
+    with open(PATH + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(PATH + ".tmp", PATH)
+
+
+def send(**message):
+    with lock:
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+
+def update(session, **fields):
+    send(method="session/update", params={"sessionId": session, "update": fields})
+
+
+def say(session, text, record=True):
+    if record:
+        state["sessions"][session]["history"].append(["agent_message_chunk", text])
+        save()
+    update(session, sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
+
+
+def turn(id, session, text):
+    state["sessions"][session]["history"].append(["user_message_chunk", text])
+    save()
+    reason = "end_turn"
+    if text == "crash":
+        say(session, "about to crash")
+        os._exit(1)
+    elif text == "fail":
+        return send(id=id, error={"code": -32000, "message": "quota exceeded"})
+    elif text == "wait":
+        cancelled.clear()
+        say(session, "waiting")
+        cancelled.wait(20)
+        reason = "cancelled"
+    elif text == "ask":
+        answers["perm"] = threading.Event(), {}
+        options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]
+        send(id="perm", method="session/request_permission", params={"sessionId": session, "toolCall": {"toolCallId": "t1", "title": "rm"}, "options": options})
+        answers["perm"][0].wait(20)
+        say(session, json.dumps(answers["perm"][1]["result"]["outcome"]))
+    elif text == "work":  # what agy sends for a to-do list, a command and an edit
+        steps = [{"status": "in_progress", "title": "Look"}, {"status": "pending", "title": "Change"}]
+        update(session, sessionUpdate="tool_call", toolCallId="s1", name="update_steps", status="completed", rawInput={"steps": steps})
+        update(session, sessionUpdate="agent_thought_chunk", messageId="step-1", content={"type": "text", "text": "Hmm.\n\n"})
+        call = {"toolCallId": "t2", "title": "cat a.txt", "kind": "execute", "rawInput": {"CommandLine": "cat a.txt"}}
+        update(session, sessionUpdate="tool_call", status="pending", **call)
+        answers["perm"] = threading.Event(), {}
+        options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Deny", "kind": "reject_once"}]
+        send(id="perm", method="session/request_permission", params={"sessionId": session, "toolCall": call, "options": options})
+        answers["perm"][0].wait(20)
+        output = "Command exited with code 0.\n\nCommand output:\none\r\n\x1b[31mtwo\r\n"
+        update(session, sessionUpdate="tool_call_update", status="completed", rawOutput={"exit_code": 0},
+               content=[{"type": "content", "content": {"type": "text", "text": output}}], **call)
+        diff = {"type": "diff", "path": "/p/a.txt", "oldText": "one\ntwo\n", "newText": "one\n2\n"}
+        update(session, sessionUpdate="tool_call", toolCallId="t3", title="File a.txt", kind="edit", status="completed", content=[diff])
+        say(session, "All ")
+        say(session, "done.")
+    else:
+        for word in ("you ", "said ", text):
+            say(session, word)
+    send(id=id, result={"stopReason": reason})
+
+
+save()
+for line in sys.stdin:
+    message = json.loads(line)
+    id, method, params = message.get("id"), message.get("method"), message.get("params", {})
+    session = params.get("sessionId")
+    if method is None:
+        event, holder = answers[id]
+        holder.update(message)
+        event.set()
+    elif method == "initialize":
+        send(id=id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "agentInfo": {"name": "fake", "version": "1"}})
+    elif os.path.exists(PATH + ".hang"):
+        os.remove(PATH + ".hang")
+        time.sleep(60)
+    elif method == "session/list":
+        found = [{"sessionId": k, "cwd": v["cwd"], "title": v["title"], "updatedAt": "2026-01-01T00:00:00Z"} for k, v in state["sessions"].items()]
+        send(id=id, result={"sessions": [s for s in found if params.get("cwd") in (None, s["cwd"])]})
+    elif method == "session/new":
+        session = f"s{len(state['sessions']) + 1}"
+        state["sessions"][session] = {"cwd": params["cwd"], "title": None, "history": []}
+        save()
+        loaded.add(session)
+        send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}})
+        update(session, sessionUpdate="available_commands_update", availableCommands=[])
+    elif session not in state["sessions"] or (method == "session/prompt" and session not in loaded):
+        if id is not None:
+            send(id=id, error={"code": -32002, "message": f"Session not found: {session}"})
+    elif method in ("session/load", "session/resume"):
+        loaded.add(session)
+        if method == "session/load":
+            for kind, text in state["sessions"][session]["history"]:
+                update(session, sessionUpdate=kind, content={"type": "text", "text": text})
+        send(id=id, result={"modes": {"currentModeId": "default", "availableModes": []}})
+    elif method == "session/prompt":
+        state["sessions"][session]["title"] = "A title"
+        update(session, sessionUpdate="session_info_update", title="A title")
+        threading.Thread(target=turn, args=(id, session, params["prompt"][0]["text"]), daemon=True).start()
+    elif method == "session/cancel":
+        cancelled.set()
+    else:
+        send(id=id, result={})
