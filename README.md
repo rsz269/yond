@@ -46,7 +46,7 @@ Testing (run `uv sync` in `backend/` first; the real daemon takes part, with a f
 
 Pair with the QR code or link from `yondd pair`. Then: all conversations, live; what the agent says, does and
 asks, as it happens; new conversations in any folder. Hold a conversation to delete it, or anything in one to
-copy it. Tap a tool call to see all of it.
+copy it. Tap a tool call to see its output or changes.
 
 Every conversation that has been opened is kept on the phone in full, until it is deleted or the phone is
 unpaired, so it opens at once and can be read offline. Only what is new comes over the network. Messages

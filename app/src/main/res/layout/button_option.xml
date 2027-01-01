@@ -3,7 +3,7 @@
     style="?android:attr/borderlessButtonStyle"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingHorizontal="16dp"
+    android:paddingHorizontal="20dp"
     android:gravity="start|center_vertical"
     android:textAllCaps="false"
     android:textColor="@color/accent" />

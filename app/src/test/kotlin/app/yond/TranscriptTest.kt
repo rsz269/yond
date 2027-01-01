@@ -48,11 +48,12 @@ class TranscriptTest {
         say("after")
         transcript.update(listOf("x"))
         fun lines() = (transcript.rows[0] as Row.Call).let { row -> row.lines.map { it.text } to row.hidden }
-        assertEquals(listOf("7", "8", "9", "10") to 6, lines())
+        assertEquals(emptyList<String>() to 0, lines())
+        assertEquals(true, (transcript.rows[0] as Row.Call).details)
         assertEquals(Change(0, 1, 1), transcript.toggle(0))
         assertEquals((1..10).map { "$it" } to 0, lines())
         transcript.toggle(0)
-        assertEquals(6, lines().second)
+        assertEquals(emptyList<String>(), lines().first)
         assertEquals(3, transcript.rows.size)
     }
 
@@ -60,10 +61,12 @@ class TranscriptTest {
         call("a", "completed", ""","kind":"edit","content":[{"type":"diff","path":"/p/a.kt","oldText":"1\n2\n","newText":"1\n3\n"}]""")
         call("b", "completed", ""","rawOutput":{"exit_code":2}""")
         transcript.update(emptyList())
+        transcript.toggle(0)
         val (edit, failure) = transcript.rows.map { it as Row.Call }
         assertEquals("Edit a.kt +1 -1", edit.title)
         assertEquals(listOf("1   1", "2 - 2", "2 + 3"), edit.lines.map { it.text })
         assertEquals("run b (exit code 2)" to Row.Call.State.FAILED, failure.title to failure.state)
+        assertEquals(true to false, edit.details to failure.details)
     }
 
     @Test fun longCodeIsInPieces() {
@@ -105,7 +108,7 @@ class TranscriptTest {
                 }
             }
             follow(transcript.update(emptyList()))
-            val opened = transcript.rows.map { if (it is Row.Call) it.copy(expanded = false) else it }
+            val opened = transcript.rows.map { if (it is Row.Call) it.copy(lines = emptyList()) else it }
             val fresh = Transcript(conversation).also { conversation.apply(Update.Changed(Session("s", "/other", null, "", seq, conversation.running, 9))) }
             fresh.update(emptyList())
             assertEquals(fresh.rows, opened)

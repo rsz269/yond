@@ -16,9 +16,9 @@ sealed interface Row {
     /** A block of what the agent says or, if [thought], thinks. */
     data class Said(val block: Block, val thought: Boolean) : Row
 
-    /** A tool call, the [item]th of the conversation. Another tap shows [hidden] more lines, or less if [expanded]. */
+    /** A tool call, the [item]th of the conversation. If it has [details], a tap shows them as [lines], less the last [hidden], or hides them. */
     data class Call(
-        val item: Int, val title: String, val state: State, val lines: List<Line>, val hidden: Int, val expanded: Boolean,
+        val item: Int, val title: String, val state: State, val details: Boolean, val lines: List<Line> = emptyList(), val hidden: Int = 0,
     ) : Row {
         enum class State { GOING, DONE, FAILED }
     }
@@ -117,18 +117,12 @@ class Transcript(private val conversation: Conversation) {
             conversation.running && call.status != ToolCall.Status.DONE -> Row.Call.State.GOING
             else -> Row.Call.State.DONE
         }
-        val output = clean(call.output).trimEnd().ifEmpty { null }?.split("\n").orEmpty().map { Line(it, Line.Kind.DIM) }
-        val diffs = diffs(call.diffs)
-        val all = diffs + output
-        val open = index in expanded
         val result = call.exitCode?.takeIf { it != 0 }?.let { " (exit code $it)" } ?: changes(call.diffs)
-        // Of an edit, the beginning; of output, the end tells most.
-        val shown = when {
-            open -> all.take(MAX_LINES)
-            diffs.isNotEmpty() -> all.take(CHANGE_LINES)
-            else -> all.takeLast(OUTPUT_LINES)
-        }
-        return Row.Call(index, conversation.title(call) + result, state, shown.map(::shorten), all.size - shown.size, open)
+        val title = conversation.title(call) + result
+        if (index !in expanded) return Row.Call(index, title, state, details = call.output.isNotBlank() || call.diffs.isNotEmpty())
+        val output = clean(call.output).trimEnd().ifEmpty { null }?.split("\n").orEmpty().map { Line(it, Line.Kind.DIM) }
+        val all = diffs(call.diffs) + output
+        return Row.Call(index, title, state, all.isNotEmpty(), all.take(MAX_LINES).map(::shorten), maxOf(0, all.size - MAX_LINES))
     }
 
     fun question(request: Permission): Question {
@@ -161,8 +155,6 @@ class Transcript(private val conversation: Conversation) {
     private fun shorten(line: Line) = if (line.text.length <= MAX_WIDTH) line else line.copy(text = line.text.take(MAX_WIDTH) + "…")
 
     private companion object {
-        const val OUTPUT_LINES = 4
-        const val CHANGE_LINES = 12
         const val MAX_LINES = 500
         const val MAX_WIDTH = 1_000
         const val MAX_CODE = 4_000

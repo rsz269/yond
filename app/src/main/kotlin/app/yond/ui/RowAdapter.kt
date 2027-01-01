@@ -70,8 +70,8 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
                 }
                 is Row.Note -> {
                     text.text = row.text
-                    look(13f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.removed else R.color.warning)
-                    place(0, 8)
+                    look(15f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.removed else R.color.warning)
+                    place(0, 12)
                 }
                 is Row.Call -> bind(row)
                 is Row.Said -> bind(row, before)
@@ -79,7 +79,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
         }
 
         private fun bind(row: Row.Call) {
-            text.text = row.title
+            text.text = if (row.details) (if (row.lines.isEmpty()) "▸ " else "▾ ") + row.title else row.title
             text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.removed else if (row.state == Row.Call.State.GOING) R.color.warning else R.color.accent))
             lines!!.visibility = if (row.lines.isEmpty()) View.GONE else View.VISIBLE
             lines.text = styled(context, row.lines)
@@ -91,19 +91,19 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
             val block = row.block
             val place = block.place
             val near = before is Row.Said && before.thought == row.thought && place.inList && before.block.place.inList
-            place(place.quotes * 12 + place.indent * 7, if (near) 3 else 8)
+            place(place.quotes * 12 + place.indent * 7, if (near) 6 else 15)
             val color = if (row.thought || place.quotes > 0) R.color.dim else R.color.text
             when (block) {
                 is Block.Paragraph -> {
-                    look(if (row.thought) 14f else 16f, color)
+                    look(if (row.thought) 15f else 17f, color)
                     text.text = styled(context, block.text, place.marker)
                 }
                 is Block.Heading -> {
-                    look(if (block.level == 1) 22f else if (block.level == 2) 19f else 16f, color, Typeface.DEFAULT_BOLD)
+                    look(if (block.level == 1) 23f else if (block.level == 2) 20f else 17f, color, Typeface.DEFAULT_BOLD)
                     text.text = styled(context, block.text, place.marker)
                 }
                 is Block.Rule -> {
-                    look(16f, R.color.dim)
+                    look(17f, R.color.dim)
                     text.text = "———"
                 }
                 is Block.Code -> text.text = block.code
@@ -120,7 +120,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RowAdapter.Holde
         }
 
         private fun place(indent: Int, above: Int) =
-            itemView.updatePaddingRelative(start = ((16 + minOf(indent, 120)) * density).toInt(), top = (above * density).toInt())
+            itemView.updatePaddingRelative(start = ((20 + minOf(indent, 120)) * density).toInt(), top = (above * density).toInt())
     }
 
     companion object {

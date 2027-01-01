@@ -116,8 +116,17 @@ class ScreensTest {
         tap(conversation, "Allow")
         shows(conversation, "All done.")
         until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
-        for (text in listOf("work", "Hmm.", "cat a.txt", "one\ntwo", "Allow: cat a.txt", "Edit /p/a.txt +1 -1", "2 + 2")) assertTrue(text, text in texts(conversation))
+        for (text in listOf("work", "Hmm.", "▸ cat a.txt", "Allow: cat a.txt", "▸ Edit /p/a.txt +1 -1")) assertTrue(text, text in texts(conversation))
+        assertTrue("one\ntwo" !in texts(conversation) && "2 + 2" !in texts(conversation))
         picture(conversation, "work")
+        tap(conversation, "▸ cat a.txt")
+        shows(conversation, "▾ cat a.txt")
+        shows(conversation, "one\ntwo")
+        tap(conversation, "▸ Edit")
+        shows(conversation, "2 + 2")
+        picture(conversation, "work-open")
+        tap(conversation, "▾ cat a.txt")
+        until("it to close") { "one\ntwo" !in texts(conversation) }
         assertEquals("", conversation.findViewById<EditText>(R.id.input).text.toString())
 
         // Turning the phone keeps it all.
@@ -186,6 +195,7 @@ class ScreensTest {
 ## What I changed
 
 The **retry loop** in `client.kt` gave up *too early*. See [the docs](https://kotlinlang.org/docs/flow.html).
+Nothing is lost: `agy` keeps its history, and `a/long/path/that/does/not/fit/on/one/line/Client.kt` is **`bold`**.
 
 1. Wait before each try:
    - first 1 s, which is enough when the phone only switches networks

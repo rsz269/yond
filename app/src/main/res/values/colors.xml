@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="background">#FFFFFF</color>
-    <color name="text">#1B1D24</color>
-    <color name="dim">#626775</color>
-    <color name="accent">#3B5BDB</color>
-    <color name="user_message">#E6EBFB</color>
-    <color name="panel">#F3F4F7</color>
+    <color name="text">#191919</color>
+    <color name="dim">#66676B</color>
+    <color name="accent">#2F6DB5</color>
+    <color name="user_message">#F0F0F0</color>
+    <color name="panel">#F5F5F5</color>
+    <color name="code">#F2F2F2</color>
+    <color name="code_border">#DEDEDE</color>
+    <color name="code_text">#2A66AC</color>
     <color name="added">#1B7F3B</color>
     <color name="removed">#C92A2A</color>
     <color name="warning">#9A5B00</color>

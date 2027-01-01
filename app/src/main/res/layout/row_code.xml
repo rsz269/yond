@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:fillViewport="true"
-    android:paddingEnd="16dp"
+    android:paddingEnd="20dp"
     android:scrollbars="none">
 
     <TextView
@@ -12,8 +12,9 @@
         android:layout_height="wrap_content"
         android:background="@drawable/code"
         android:fontFamily="monospace"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="8dp"
+        android:lineSpacingMultiplier="1.2"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="12dp"
         android:textColor="@color/text"
-        android:textSize="13sp" />
+        android:textSize="14sp" />
 </HorizontalScrollView>
