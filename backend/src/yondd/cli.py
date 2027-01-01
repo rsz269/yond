@@ -19,8 +19,10 @@ from .hub import Hub, spawn
 from .sandbox import ConfigError, Sandbox
 from .server import start_local_server, start_server
 from .store import Store
+from .web import start_web_server
 
 DEFAULT_PORT = 7458
+DEFAULT_WEB_PORT = 7459
 log = logging.getLogger("yondd")
 
 
@@ -98,6 +100,12 @@ async def serve(args) -> None:
     local = await start_local_server(hub, home() / "yondd.sock")  # after the port, which a second daemon fails to get
     port = server.sockets[0].getsockname()[1]
     store.set_meta("port", str(port))
+    web = None
+    if not args.no_web:
+        web_port = args.web_port if args.web_port is not None else (0 if args.port == 0 else DEFAULT_WEB_PORT)
+        web = await start_web_server(hub, web_port, static_dir=Path(args.web_dir) if args.web_dir else None)
+        actual_web_port = web.sockets[0].getsockname()[1]
+        log.info("web UI at http://127.0.0.1:%d/", actual_web_port)
     log.info("listening on %s:%d; pair a phone with `yondd pair`", args.host, port)
     running = asyncio.create_task(hub.run())
     loop, tasks = asyncio.get_running_loop(), set()
@@ -109,7 +117,7 @@ async def serve(args) -> None:
     except asyncio.CancelledError:
         log.info("stopping")
     finally:
-        for listening in (server, local):
+        for listening in filter(None, (web, server, local)):
             listening.close()
             await listening.wait_closed()
 
@@ -177,6 +185,9 @@ def main() -> None:
     command = commands.add_parser("run", help="run the daemon")
     command.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all)")
     command.add_argument("--port", type=int, default=DEFAULT_PORT)
+    command.add_argument("--web-port", type=int, default=None, help=f"localhost HTTP port for the web client (default: {DEFAULT_WEB_PORT})")
+    command.add_argument("--web-dir", default=None, help="serve the web client from this folder instead of the installed copy")
+    command.add_argument("--no-web", action="store_true", help="do not start the localhost web client")
     command.add_argument("--agent", default="agy acp", help="the ACP agent's command line (default: %(default)s)")
     command.add_argument("--no-sandbox", action="store_true", help="let the agent use all that you can, whatever the configuration says")
     command.add_argument("--verbose", action="store_true")

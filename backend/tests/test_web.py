@@ -1,0 +1,325 @@
+"""Tests for the localhost-only REST + SSE web backend and static client."""
+
+import asyncio
+import base64
+import io
+import json
+from contextlib import asynccontextmanager
+
+from PIL import Image
+
+from yondd import web
+
+
+async def http_request(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    body: bytes | dict | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        hdrs = {"Host": f"127.0.0.1:{port}", "Connection": "close"}
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            hdrs["X-Yond"] = "1"
+        raw = b""
+        if isinstance(body, dict):
+            raw = json.dumps(body).encode()
+            hdrs["Content-Type"] = "application/json"
+        elif isinstance(body, bytes):
+            raw = body
+        if raw:
+            hdrs["Content-Length"] = str(len(raw))
+        if headers:
+            hdrs.update(headers)
+        head = f"{method} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n"
+        writer.write(head.encode("ascii") + raw)
+        await writer.drain()
+        status_head = await reader.readuntil(b"\r\n\r\n")
+        lines = status_head[:-4].decode("latin-1").split("\r\n")
+        status = int(lines[0].split(" ", 2)[1])
+        resp_headers = {k.lower(): v.strip() for k, v in (line.split(":", 1) for line in lines[1:])}
+        resp_body = await reader.read()
+        return status, resp_headers, resp_body
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+@asynccontextmanager
+async def open_sse(port: int, path: str, *, headers: dict[str, str] | None = None):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    hdrs = {"Host": f"127.0.0.1:{port}", "Accept": "text/event-stream", **(headers or {})}
+    head = f"GET {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n"
+    writer.write(head.encode("ascii"))
+    await writer.drain()
+    status_head = await reader.readuntil(b"\r\n\r\n")
+    lines = status_head[:-4].decode("latin-1").split("\r\n")
+    assert int(lines[0].split(" ", 2)[1]) == 200, lines[0]
+
+    async def next_event(timeout: float = 10.0) -> tuple[str, dict, str | None]:
+        async with asyncio.timeout(timeout):
+            event_name = "message"
+            event_id = None
+            data_lines: list[str] = []
+            while True:
+                line = (await reader.readline()).decode("utf-8")
+                if not line:
+                    raise EOFError("SSE stream closed")
+                line = line.rstrip("\r\n")
+                if line == "":
+                    if data_lines:
+                        return event_name, json.loads("\n".join(data_lines)), event_id
+                    event_name, event_id, data_lines = "message", None, []
+                    continue
+                if line.startswith(":"):
+                    continue
+                key, _, val = line.partition(":")
+                val = val.lstrip(" ")
+                if key == "event":
+                    event_name = val
+                elif key == "id":
+                    event_id = val
+                elif key == "data":
+                    data_lines.append(val)
+
+    try:
+        yield next_event
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+@asynccontextmanager
+async def web_daemon(daemon, **options):
+    async with daemon.running(**options):
+        srv = await web.start_web_server(daemon.hub, 0)
+        port = srv.sockets[0].getsockname()[1]
+        try:
+            yield port
+        finally:
+            srv.close()
+            await srv.wait_closed()
+
+
+async def test_static_files_and_security(daemon):
+    async with web_daemon(daemon) as port:
+        for path, mime in (
+            ("/", "text/html"),
+            ("/style.css", "text/css"),
+            ("/app.js", "text/javascript"),
+            ("/api.js", "text/javascript"),
+            ("/conversation.js", "text/javascript"),
+            ("/markdown.js", "text/javascript"),
+            ("/diff.js", "text/javascript"),
+        ):
+            status, headers, body = await http_request(port, "GET", path)
+            assert status == 200 and headers["content-type"].startswith(mime) and len(body) > 0
+            assert "content-security-policy" in headers
+
+        # HEAD returns headers with empty body
+        status, headers, body = await http_request(port, "HEAD", "/")
+        assert status == 200 and int(headers["content-length"]) > 0 and body == b""
+
+        # Path traversal and missing files return 404
+        for bad in ("/../cli.py", "/%2e%2e/cli.py", "/does-not-exist.js"):
+            status, _, _ = await http_request(port, "GET", bad)
+            assert status == 404
+
+        # Non-localhost Host rejected (DNS rebinding protection)
+        status, _, _ = await http_request(port, "GET", "/api/info", headers={"Host": "evil.example:7459"})
+        assert status == 403
+
+        # Cross-origin Origin rejected
+        status, _, _ = await http_request(port, "GET", "/api/info", headers={"Origin": "https://evil.example"})
+        assert status == 403
+
+        # Mutating call without X-Yond header rejected
+        status, _, _ = await http_request(port, "POST", "/api/sessions", body={"cwd": str(daemon.project)}, headers={"X-Yond": ""})
+        assert status == 403
+
+
+async def test_sessions_prompt_events_and_delete(daemon):
+    async with web_daemon(daemon) as port:
+        status, _, body = await http_request(port, "GET", "/api/info")
+        assert status == 200
+        info = json.loads(body)
+        assert info["serverId"] and info["agents"]
+
+        status, _, body = await http_request(port, "GET", "/api/folders")
+        assert status == 200 and json.loads(body) == {"folders": []}
+
+        # Create session
+        status, _, body = await http_request(port, "POST", "/api/sessions", body={"cwd": str(daemon.project)})
+        assert status == 201
+        session_id = json.loads(body)["session"]["sessionId"]
+
+        # List sessions
+        status, _, body = await http_request(port, "GET", "/api/sessions")
+        assert status == 200 and any(s["sessionId"] == session_id for s in json.loads(body)["sessions"])
+
+        # Send prompt with idempotent messageId
+        prompt_body = {"prompt": [{"type": "text", "text": "hello"}], "messageId": "m-1"}
+        status, _, body = await http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body=prompt_body)
+        assert status == 200 and json.loads(body)["stopReason"] == "end_turn"
+
+        # Repeating same messageId is a no-op
+        status, _, body = await http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body=prompt_body)
+        assert status == 200 and json.loads(body) == {}
+
+        # Fetch events via REST
+        status, _, body = await http_request(port, "GET", f"/api/sessions/{session_id}/events?after=0")
+        assert status == 200
+        ev_data = json.loads(body)
+        assert not ev_data["reset"]
+        kinds = [e["update"]["sessionUpdate"] for e in ev_data["events"]]
+        assert "user_message_chunk" in kinds and "agent_message_chunk" in kinds and "_yond/turn_ended" in kinds
+        last_seq = ev_data["events"][-1]["seq"]
+
+        # Asking with after > last_seq triggers reset
+        status, _, body = await http_request(port, "GET", f"/api/sessions/{session_id}/events?after={last_seq + 10}")
+        assert status == 200 and json.loads(body)["reset"] is True
+
+        # Refresh & usage
+        status, _, _ = await http_request(port, "POST", f"/api/sessions/{session_id}/refresh", body={})
+        assert status == 200
+        status, _, body = await http_request(port, "GET", f"/api/sessions/{session_id}/usage")
+        assert status == 200 and "limits" in json.loads(body)
+
+        # Delete session
+        status, _, _ = await http_request(port, "DELETE", f"/api/sessions/{session_id}")
+        assert status == 200
+        status, _, _ = await http_request(port, "GET", f"/api/sessions/{session_id}/events")
+        assert status == 404
+
+
+async def test_sse_streaming_permissions_options_and_cancel(daemon):
+    async with web_daemon(daemon) as port:
+        status, _, body = await http_request(port, "POST", "/api/sessions", body={"cwd": str(daemon.project)})
+        assert status == 201
+        session_id = json.loads(body)["session"]["sessionId"]
+
+        # Options & _yond/accept_all toggle
+        status, _, body = await http_request(port, "GET", f"/api/sessions/{session_id}/options")
+        assert status == 200
+        opts = json.loads(body)["configOptions"]
+        assert any(o["id"] == "_yond/accept_all" and o["currentValue"] == "off" for o in opts)
+
+        status, _, body = await http_request(
+            port, "POST", f"/api/sessions/{session_id}/options", body={"configId": "_yond/accept_all", "value": "on"}
+        )
+        assert status == 200
+        assert any(o["id"] == "_yond/accept_all" and o["currentValue"] == "on" for o in json.loads(body)["configOptions"])
+
+        status, _, _ = await http_request(
+            port, "POST", f"/api/sessions/{session_id}/options", body={"configId": "_yond/accept_all", "value": "off"}
+        )
+        assert status == 200
+
+        # Stream session events + answer permission
+        async with open_sse(port, f"/api/sessions/{session_id}/stream?after=0") as next_event:
+            ev, data, _ = await next_event()
+            assert ev == "init" and data["session"]["sessionId"] == session_id
+
+            prompt_task = asyncio.create_task(
+                http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body={"prompt": [{"type": "text", "text": "ask"}]})
+            )
+            request_id = None
+            last_id = None
+            while request_id is None:
+                ev, data, eid = await next_event()
+                if ev == "update":
+                    last_id = eid
+                    if data["update"].get("sessionUpdate") == "_yond/permission_requested":
+                        request_id = data["update"]["requestId"]
+
+            status, _, _ = await http_request(
+                port, "POST", f"/api/sessions/{session_id}/permissions/{request_id}", body={"optionId": "yes"}
+            )
+            assert status == 200
+
+            turn_ended = False
+            while not turn_ended:
+                ev, data, eid = await next_event()
+                if ev == "update":
+                    last_id = eid
+                    if data["update"].get("sessionUpdate") == "_yond/turn_ended":
+                        turn_ended = True
+            status, _, body = await prompt_task
+            assert status == 200 and json.loads(body)["stopReason"] == "end_turn"
+
+        # Resume stream via Last-Event-ID and cancel a long turn
+        async with open_sse(port, f"/api/sessions/{session_id}/stream", headers={"Last-Event-ID": last_id}) as next_event:
+            ev, data, _ = await next_event()
+            assert ev == "init" and data["reset"] is False
+            wait_task = asyncio.create_task(
+                http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body={"prompt": [{"type": "text", "text": "wait"}]})
+            )
+            while True:
+                ev, data, _ = await next_event()
+                if ev == "update" and data["update"].get("sessionUpdate") == "agent_message_chunk":
+                    break
+            status, _, _ = await http_request(port, "POST", f"/api/sessions/{session_id}/cancel", body={})
+            assert status == 200
+            status, _, body = await wait_task
+            assert status == 200 and json.loads(body)["stopReason"] == "cancelled"
+
+
+async def test_sessions_list_sse_and_pictures(daemon):
+    # Create a tiny valid PNG on disk in project
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 16), (40, 120, 200)).save(buf, "PNG")
+    png_bytes = buf.getvalue()
+    (daemon.project / "sample.png").write_bytes(png_bytes)
+
+    async with web_daemon(daemon) as port:
+        async with open_sse(port, "/api/sessions/stream") as next_event:
+            ev, data, _ = await next_event()
+            assert ev == "sessions" and isinstance(data["sessions"], list)
+
+            status, _, body = await http_request(port, "POST", "/api/sessions", body={"cwd": str(daemon.project)})
+            assert status == 201
+            session_id = json.loads(body)["session"]["sessionId"]
+
+            while True:
+                ev, data, _ = await next_event()
+                if ev == "changed" and data["session"]["sessionId"] == session_id:
+                    break
+
+            # Send image attachment -> detached as blob
+            prompt = [
+                {"type": "text", "text": "see picture"},
+                {"type": "image", "mimeType": "image/png", "data": base64.b64encode(png_bytes).decode()},
+            ]
+            status, _, _ = await http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body={"prompt": prompt})
+            assert status == 200
+
+            status, _, body = await http_request(port, "GET", f"/api/sessions/{session_id}/events")
+            blob = next(
+                e["update"]["content"]["_meta"]["blob"]
+                for e in json.loads(body)["events"]
+                if e["update"].get("content", {}).get("type") == "image"
+            )
+
+            # Fetch blob original and thumbnail
+            status, headers, raw = await http_request(port, "GET", f"/api/sessions/{session_id}/picture?blob={blob}")
+            assert status == 200 and headers["content-type"] == "image/png" and raw == png_bytes
+            assert "immutable" in headers["cache-control"]
+
+            status, headers, thumb = await http_request(port, "GET", f"/api/sessions/{session_id}/picture?blob={blob}&height=16")
+            assert status == 200 and headers["content-type"] == "image/webp" and len(thumb) > 0
+
+            # Fetch file path picture
+            status, headers, raw_file = await http_request(port, "GET", f"/api/sessions/{session_id}/picture?path=sample.png")
+            assert status == 200 and headers["content-type"] == "image/png" and raw_file == png_bytes
+            assert headers["cache-control"] == "no-cache"
+
+            # Delete and observe deleted SSE event
+            status, _, _ = await http_request(port, "DELETE", f"/api/sessions/{session_id}")
+            assert status == 200
+            while True:
+                ev, data, _ = await next_event()
+                if ev == "deleted" and data["sessionId"] == session_id:
+                    break

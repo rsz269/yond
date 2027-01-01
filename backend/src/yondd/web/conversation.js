@@ -1,0 +1,423 @@
+// Conversation state reducer ported from core/Conversation.kt + app/Transcript.kt.
+
+import { computeDiff, formatDiffLines } from "./diff.js";
+import { clean, isPicturePath, linkedPictures, parseMarkdown } from "./markdown.js";
+
+const FENCED_RE = /^(`{3,})[a-z]*\n(?:Exit code (\d+)(?:\n|(?=\n`)))?([\s\S]*?)\n?\1\s*$/;
+const MAX_CALL_LINES = 500;
+const SHORT_TITLE = 30;
+const MAX_LINE_WIDTH = 1000;
+
+function pictureOf(content) {
+  if (content && content.type === "image" && content._meta?.blob) {
+    return { blob: content._meta.blob };
+  }
+  return null;
+}
+
+function parseSteps(entries, titleKey) {
+  return (entries || []).map((e) => {
+    const raw = e?.status;
+    const status = raw === "done" || raw === "completed" ? "done" : raw === "in_progress" ? "running" : "waiting";
+    return { title: String(e?.[titleKey] || ""), status };
+  });
+}
+
+export class Conversation {
+  constructor(cwd = null) {
+    this.cwd = cwd;
+    this.items = [];
+    this._calls = new Map();
+    this._messageIds = new Set();
+    this._summary = null;
+    this.plan = [];
+    this.title = null;
+    this.context = null;
+    this.model = null;
+    this.thinking = null;
+    this.terminal = false;
+    this.running = false;
+    this.lastSeq = 0;
+    this.complete = false;
+    this.expanded = new Set();
+    this._touched = 0;
+  }
+
+  _touch(index) {
+    if (index >= 0 && index < this._touched) this._touched = index;
+  }
+
+  takeChanged() {
+    const at = Math.min(this._touched, this.items.length);
+    this._touched = this.items.length;
+    return at;
+  }
+
+  get waiting() {
+    for (const item of this.items) {
+      if (item.type === "permission" && item.state === "waiting") return item;
+    }
+    return null;
+  }
+
+  hasMessage(messageId) {
+    return this._messageIds.has(messageId);
+  }
+
+  relative(path) {
+    if (!path) return "";
+    if (this.cwd && path.startsWith(this.cwd + "/")) return path.slice(this.cwd.length + 1);
+    return path;
+  }
+
+  callTitle(call) {
+    const seen = new Set();
+    const paths = [];
+    for (const d of call.diffs) {
+      if (d.path && !seen.has(d.path)) {
+        seen.add(d.path);
+        paths.push(d.path);
+      }
+    }
+    if (!paths.length) {
+      for (const p of call.paths) {
+        if (p && !seen.has(p)) {
+          seen.add(p);
+          paths.push(p);
+        }
+      }
+    }
+    if (call.kind !== "edit" || !paths.length) return clean(call.title).trim() || call.kind || "tool";
+    const isNew = call.diffs.length > 0 && call.diffs.every((d) => d.isNew);
+    return (isNew ? "Write " : "Edit ") + paths.map((p) => clean(this.relative(p))).join(", ");
+  }
+
+  clear() {
+    this.items = [];
+    this._calls.clear();
+    this._messageIds.clear();
+    this.plan = [];
+    this.context = null;
+    this.expanded.clear();
+    this._touched = 0;
+  }
+
+  reset() {
+    this.clear();
+    this.lastSeq = 0;
+    this.complete = false;
+  }
+
+  applyDeleted() {
+    this._setRunning(false);
+  }
+
+  _setRunning(val) {
+    if (this.running !== val) {
+      const firstActive = this.items.findIndex((it) => it.type === "call" && (it.status === "pending" || it.status === "running"));
+      this._touch(firstActive);
+      this.running = val;
+    }
+  }
+
+  applySession(session) {
+    if (!session) return;
+    const meta = session._meta || {};
+    this.title = session.title ?? this.title;
+    this.model = meta.model ?? null;
+    this.thinking = meta.thinking ?? null;
+    this.terminal = Boolean(meta.terminal);
+    if (this.cwd !== session.cwd) this._touch(0);
+    this.cwd = session.cwd;
+    if (meta.running) this._setRunning(true);
+    this._summary = session;
+    this._reconcileSummary();
+  }
+
+  applyEvent(seq, data) {
+    if (seq <= this.lastSeq) return;
+    this.lastSeq = seq;
+    if (data?.sessionUpdate === "_yond/history_replaced") {
+      this.clear();
+    } else if (data) {
+      this._add(data);
+    }
+    this._reconcileSummary();
+  }
+
+  _reconcileSummary() {
+    const s = this._summary;
+    if (!s) return;
+    const meta = s._meta || {};
+    const summarySeq = Number(meta.lastSeq || 0);
+    if (summarySeq <= this.lastSeq) {
+      this._summary = null;
+      this.complete = true;
+      this._setRunning(Boolean(meta.running));
+      if (!meta.pendingPermissions) {
+        this.items.forEach((item, idx) => {
+          if (item.type === "permission" && item.state === "waiting" && item.seq <= summarySeq) {
+            item.state = "cancelled";
+            this._touch(idx);
+          }
+        });
+      }
+    }
+  }
+
+  _add(data) {
+    switch (data.sessionUpdate) {
+      case "user_message_chunk":
+        if (data.messageId) this._messageIds.add(data.messageId);
+        this._addText("user", data);
+        break;
+      case "agent_message_chunk":
+        this._addText("agent", data);
+        break;
+      case "agent_thought_chunk":
+        this._addText("thought", data);
+        break;
+      case "tool_call":
+      case "tool_call_update":
+        this._addCall(data);
+        break;
+      case "plan":
+        this.plan = parseSteps(data.entries, "content");
+        break;
+      case "usage_update":
+        if (typeof data.used === "number" && typeof data.size === "number" && data.size > 0) {
+          this.context = { used: data.used, size: data.size };
+        }
+        break;
+      case "_yond/permission_requested": {
+        const requestId = data.requestId;
+        if (!requestId) return;
+        const options = (data.options || [])
+          .map((opt) => {
+            if (!opt?.optionId) return null;
+            const kind = String(opt.kind || "");
+            const allows = kind.startsWith("allow") ? true : kind.startsWith("reject") ? false : null;
+            return { id: opt.optionId, name: opt.name || opt.optionId, allows };
+          })
+          .filter(Boolean);
+        const call = this._newCall();
+        this._fillCall(call, data.toolCall);
+        this.items.push({ type: "permission", requestId, call, options, seq: this.lastSeq, state: "waiting", answer: null });
+        break;
+      }
+      case "_yond/permission_resolved": {
+        const id = data.requestId;
+        for (let i = this.items.length - 1; i >= 0; i--) {
+          const item = this.items[i];
+          if (item.type === "permission" && item.requestId === id) {
+            const chosen = data.outcome?.optionId || null;
+            item.answer = item.options.find((o) => o.id === chosen) || null;
+            item.state = chosen ? "answered" : "cancelled";
+            this._touch(i);
+            break;
+          }
+        }
+        break;
+      }
+      case "_yond/turn_ended": {
+        const reason = data.stopReason || "error";
+        if (reason !== "end_turn") {
+          this.items.push({ type: "ending", reason, error: data.error?.message || null });
+        }
+        break;
+      }
+    }
+  }
+
+  _addText(role, data) {
+    const content = data.content || {};
+    const pic = pictureOf(content);
+    const text = typeof content.text === "string" ? content.text : pic ? "" : `[${content.type || "?"}]`;
+    const id = data.messageId || null;
+    const prev = this.items[this.items.length - 1];
+    let msg;
+    if (prev && prev.type === "message" && prev.role === role && prev.messageId === id) {
+      msg = prev;
+    } else {
+      msg = { type: "message", role, messageId: id, text: "", pictures: [], _blocks: null, _linked: null };
+      this.items.push(msg);
+    }
+    if (pic) {
+      msg.pictures.push(pic);
+    } else {
+      msg.text += text;
+      msg._blocks = null;
+      msg._linked = null;
+    }
+    this._touch(this.items.length - 1);
+  }
+
+  _newCall() {
+    return {
+      type: "call",
+      id: "",
+      title: "",
+      kind: "",
+      status: "pending",
+      command: null,
+      output: "",
+      exitCode: null,
+      diffs: [],
+      shown: [],
+      pictures: [],
+      paths: [],
+    };
+  }
+
+  _addCall(data) {
+    if (data.name === "update_steps") {
+      if (data.rawInput?.steps) this.plan = parseSteps(data.rawInput.steps, "title");
+      return;
+    }
+    const id = data.toolCallId;
+    if (!id) return;
+    let call = this._calls.get(id);
+    if (!call) {
+      call = this._newCall();
+      this._calls.set(id, call);
+      this.items.push(call);
+    }
+    this._fillCall(call, data);
+    this._touch(this.items.lastIndexOf(call));
+  }
+
+  _fillCall(call, data) {
+    if (!data) return;
+    if (typeof data.title === "string") call.title = data.title;
+    if (typeof data.kind === "string") call.kind = data.kind;
+    if (data.status === "pending") call.status = "pending";
+    else if (data.status === "in_progress") call.status = "running";
+    else if (data.status === "completed") call.status = "done";
+    else if (data.status === "failed") call.status = "failed";
+
+    const rawIn = data.rawInput;
+    if (rawIn && typeof rawIn === "object") {
+      const cmd = rawIn.CommandLine ?? rawIn.command;
+      if (typeof cmd === "string") call.command = cmd;
+    }
+    if (data.rawOutput && typeof data.rawOutput.exit_code === "number") {
+      call.exitCode = data.rawOutput.exit_code;
+    }
+    if (Array.isArray(data.locations)) {
+      call.paths = data.locations.map((l) => l?.path).filter((p) => typeof p === "string");
+    }
+    if (typeof data.toolCallId === "string") call.id = data.toolCallId;
+
+    const updatePictures = () => {
+      if (call.shown.length) {
+        call.pictures = call.shown;
+      } else {
+        const seen = new Set();
+        call.pictures = [];
+        for (const p of call.paths) {
+          if (isPicturePath(p) && !seen.has(p)) {
+            seen.add(p);
+            call.pictures.push({ path: p, occasion: call.id });
+          }
+        }
+      }
+    };
+
+    if (!Array.isArray(data.content)) {
+      updatePictures();
+      return;
+    }
+
+    call.shown = data.content.map((c) => pictureOf(c?.content)).filter(Boolean);
+    updatePictures();
+
+    let output = data.content
+      .map((c) => c?.content?.text)
+      .filter((t) => typeof t === "string")
+      .join("\n");
+    if (output.startsWith("Command exited with code ")) {
+      const idx = output.indexOf("\n\nCommand output:\n");
+      if (idx >= 0) output = output.slice(idx + "\n\nCommand output:\n".length);
+    }
+    const fenced = FENCED_RE.exec(output);
+    if (fenced) {
+      output = fenced[3];
+      if (fenced[2] !== undefined) call.exitCode = Number(fenced[2]);
+    }
+    call.output = output;
+
+    const grouped = new Map();
+    for (const part of data.content) {
+      if (part?.type !== "diff") continue;
+      const p = String(part.path || "");
+      if (!grouped.has(p)) grouped.set(p, []);
+      const meta = part._meta || {};
+      grouped.get(p).push({
+        old: part.oldText ?? null,
+        new: String(part.newText ?? ""),
+        oldLine: typeof meta.oldLine === "number" ? meta.oldLine : 1,
+        newLine: typeof meta.newLine === "number" ? meta.newLine : 1,
+      });
+    }
+    call.diffs = [...grouped.entries()].map(([p, parts]) => computeDiff(p, parts));
+  }
+
+  getBlocks(msg) {
+    if (!msg._blocks) {
+      msg._blocks = parseMarkdown(msg.text);
+      msg._linked = msg.role === "thought" ? [] : linkedPictures(msg._blocks, msg.messageId);
+    }
+    return { blocks: msg._blocks, linked: msg._linked };
+  }
+
+  changesText(diffs) {
+    let added = 0;
+    let removed = 0;
+    for (const d of diffs) {
+      added += d.added;
+      removed += d.removed;
+    }
+    const parts = [];
+    if (added > 0) parts.push(`+${added}`);
+    if (removed > 0) parts.push(`-${removed}`);
+    return parts.join(" ");
+  }
+
+  describeCall(index, call) {
+    const failed = call.status === "failed" || (call.exitCode != null && call.exitCode !== 0);
+    const state = failed ? "failed" : this.running && call.status !== "done" ? "going" : "done";
+    const result = call.exitCode != null && call.exitCode !== 0 ? `exit code ${call.exitCode}` : this.changesText(call.diffs);
+    const title = this.callTitle(call);
+    const cleanedCmd = call.command ? clean(call.command) : title;
+    const whole = cleanedCmd !== title || cleanedCmd.length > SHORT_TITLE || cleanedCmd.includes("\n") ? cleanedCmd : null;
+    const hasDetails = Boolean(whole || call.output.trim() || call.diffs.length);
+    const expanded = this.expanded.has(index);
+    if (!expanded) {
+      return { title, result, state, hasDetails, expanded: false, lines: [], hidden: 0 };
+    }
+    const lines = [];
+    if (whole) for (const l of whole.split("\n")) lines.push({ kind: "plain", text: l });
+    if (call.diffs.length) lines.push(...formatDiffLines(call.diffs, (p) => this.relative(p), clean));
+    const trimmedOut = clean(call.output).replace(/\s+$/, "");
+    if (trimmedOut) for (const l of trimmedOut.split("\n")) lines.push({ kind: "dim", text: l });
+    const shown = lines.slice(0, MAX_CALL_LINES).map((l) =>
+      l.text.length <= MAX_LINE_WIDTH ? l : { kind: l.kind, text: l.text.slice(0, MAX_LINE_WIDTH) + "…" },
+    );
+    return {
+      title,
+      result,
+      state,
+      hasDetails: lines.length > 0,
+      expanded: true,
+      lines: shown,
+      hidden: Math.max(0, lines.length - MAX_CALL_LINES),
+    };
+  }
+
+  describeQuestion(perm) {
+    const title = `${this.callTitle(perm.call)} ${this.changesText(perm.call.diffs)}`.trimEnd();
+    const command = perm.call.command && perm.call.command !== perm.call.title ? clean(perm.call.command) : null;
+    const lines = perm.call.diffs.length ? formatDiffLines(perm.call.diffs, (p) => this.relative(p), clean) : [];
+    return { title, command, lines };
+  }
+}

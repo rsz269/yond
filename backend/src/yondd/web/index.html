@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yond</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 326 279'%3E%3Cpath fill='%23DAFA00' d='M0 0H102L146 67L91 138Z M220 0H326L116 278H14Z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar">
+      <header class="sidebar-head">
+        <div class="brand">
+          <svg class="logo" viewBox="0 0 837 279" width="76" height="25" aria-label="yond">
+            <path fill="#DAFA00" d="M0 0H102L146 67L91 138Z M220 0H326L116 278H14Z"/>
+            <g class="logo-text" fill-rule="evenodd">
+              <path d="M352 85a98 97 0 1 0 0 194a98 97 0 1 0 0-194Z M352 136a45 46 0 1 1 0 92a45 46 0 1 1 0-92Z"/>
+              <path d="M463 89H516V108C528 94 546 85 568 85C610 85 635 111 635 164V278H580V174C580 148 570 136 551 136C529 136 516 151 516 175V278H463Z"/>
+              <path d="M784 15H837V278H784V262C772 273 756 279 736 279C684 279 645 239 645 182C645 126 685 85 736 85C755 85 772 91 784 101Z M739 136a45 46 0 1 1 0 92a45 46 0 1 1 0-92Z"/>
+            </g>
+          </svg>
+          <span id="server-status" class="server-status">Connecting…</span>
+        </div>
+        <div class="sidebar-actions">
+          <button id="refresh-sessions-btn" type="button" class="icon-btn" title="Refresh conversations" aria-label="Refresh conversations">↻</button>
+          <button id="new-session-btn" type="button" class="btn-primary">New</button>
+        </div>
+      </header>
+      <div id="sessions-list" class="sessions-list"></div>
+      <div id="sessions-empty" class="empty-note hidden">Loading…</div>
+    </aside>
+
+    <main id="main" class="main">
+      <div id="welcome" class="welcome">
+        <p>Select a conversation or start a new one.</p>
+      </div>
+
+      <section id="chat-pane" class="chat-pane hidden">
+        <header class="chat-head">
+          <button id="back-btn" type="button" class="icon-btn mobile-only" aria-label="Back to conversations">←</button>
+          <div class="chat-title-wrap">
+            <h1 id="chat-title" class="chat-title">New</h1>
+            <div id="chat-subtitle" class="chat-subtitle"></div>
+          </div>
+          <button id="settings-btn" type="button" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
+        </header>
+
+        <div id="usage-bar" class="usage-bar hidden" role="button" tabindex="0" title="Show usage details">
+          <span id="usage-model" class="usage-model"></span>
+          <div class="meters">
+            <div id="meter-context" class="meter"><span class="meter-label">Context</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
+            <div id="meter-session" class="meter"><span class="meter-label">Session</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
+            <div id="meter-week" class="meter"><span class="meter-label">Week</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
+          </div>
+        </div>
+
+        <div id="plan-bar" class="plan-bar hidden"></div>
+        <div id="error-bar" class="error-bar hidden" role="button" title="Click to dismiss"></div>
+
+        <div id="transcript" class="transcript">
+          <div id="transcript-empty" class="empty-note hidden"></div>
+          <div id="transcript-items" class="transcript-items"></div>
+          <div id="transcript-outgoing" class="transcript-outgoing"></div>
+          <div id="working-indicator" class="working-indicator hidden"><span class="dot"></span><span>Working…</span></div>
+        </div>
+
+        <div id="question-panel" class="question-panel hidden">
+          <div id="question-title" class="question-title"></div>
+          <pre id="question-command" class="question-command hidden"></pre>
+          <pre id="question-lines" class="call-lines question-lines hidden"></pre>
+          <div id="question-options" class="question-options"></div>
+        </div>
+
+        <div id="terminal-bar" class="terminal-bar hidden">
+          <span class="terminal-text">Read-only: a terminal is using this conversation. What happens there does not show here in real time.</span>
+          <button id="terminal-refresh-btn" type="button" class="btn-secondary">Refresh</button>
+        </div>
+
+        <div id="composer" class="composer">
+          <div id="attached-strip" class="attached-strip hidden"></div>
+          <div class="composer-row">
+            <input id="file-input" type="file" accept="image/*" multiple class="hidden">
+            <button id="attach-btn" type="button" class="icon-btn" title="Attach pictures" aria-label="Attach pictures">＋</button>
+            <textarea id="message-input" class="message-input" rows="1" placeholder="Message"></textarea>
+            <button id="stop-btn" type="button" class="btn-danger hidden">Stop</button>
+            <button id="send-btn" type="button" class="btn-primary">Send</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- New conversation modal -->
+  <dialog id="new-dialog" class="dialog">
+    <form method="dialog" class="dialog-body">
+      <h2 class="dialog-title">New conversation</h2>
+      <div id="new-agent-section" class="field hidden">
+        <span class="field-label">Agent</span>
+        <div id="new-agents" class="radio-group"></div>
+      </div>
+      <div class="field">
+        <span class="field-label">In which folder?</span>
+        <div id="folder-list" class="folder-list"></div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="folder-input">Folder or /full/path</label>
+        <input id="folder-input" type="text" class="text-input" placeholder="folder or /full/path" autocomplete="off">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn-secondary" data-close>Cancel</button>
+        <button id="new-start-btn" type="submit" class="btn-primary">Start</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Settings modal -->
+  <dialog id="settings-dialog" class="dialog">
+    <div class="dialog-body">
+      <h2 class="dialog-title">Settings</h2>
+      <div id="setting-model-row" class="field hidden">
+        <label class="field-label" for="setting-model">Model</label>
+        <select id="setting-model" class="select-input"></select>
+      </div>
+      <div id="setting-thinking-row" class="field hidden">
+        <label class="field-label" for="setting-thinking">Thinking</label>
+        <select id="setting-thinking" class="select-input"></select>
+      </div>
+      <label id="setting-accept-row" class="switch-row hidden">
+        <span>Accept edits automatically</span>
+        <input id="setting-accept" type="checkbox">
+      </label>
+      <label id="setting-accept-all-row" class="switch-row hidden">
+        <span>Accept all tool calls</span>
+        <input id="setting-accept-all" type="checkbox">
+      </label>
+      <p id="setting-note" class="setting-note hidden"></p>
+      <p id="setting-status" class="setting-status hidden"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn-primary" data-close>Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Usage modal -->
+  <dialog id="usage-dialog" class="dialog">
+    <div class="dialog-body">
+      <h2 id="usage-dialog-title" class="dialog-title">Usage</h2>
+      <pre id="usage-dialog-body" class="usage-details"></pre>
+      <div class="dialog-actions">
+        <button type="button" class="btn-primary" data-close>OK</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Delete confirm modal -->
+  <dialog id="delete-dialog" class="dialog">
+    <div class="dialog-body">
+      <h2 id="delete-dialog-title" class="dialog-title">Delete conversation?</h2>
+      <p class="dialog-text">It is deleted from yondd and from all paired devices. The agent keeps its own copy.</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn-secondary" data-close>Cancel</button>
+        <button id="delete-confirm-btn" type="button" class="btn-danger">Delete</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Picture lightbox -->
+  <dialog id="picture-dialog" class="lightbox">
+    <button type="button" class="lightbox-close icon-btn" data-close aria-label="Close">×</button>
+    <div class="lightbox-stage">
+      <img id="lightbox-img" alt="Picture">
+    </div>
+    <div id="lightbox-caption" class="lightbox-caption"></div>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

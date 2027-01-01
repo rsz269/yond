@@ -1,0 +1,1248 @@
+// Main UI controller for yond web client (pure JS ES modules, zero dependencies).
+
+import { api } from "./api.js";
+import { Conversation } from "./conversation.js";
+import { clean, renderBlock } from "./markdown.js";
+
+const OLD_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_ATTACHED = 10;
+const MAX_SENT_PX = 2400;
+const ACCEPT_ALL_ID = "_yond/accept_all";
+const ACCEPT_MODES = new Set(["accept-edits", "acceptEdits"]);
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  info: null,
+  online: false,
+  sessions: [],
+  sessionsLoaded: false,
+  showOlder: false,
+  sessionsStream: null,
+  active: null, // { id, cwd, agent, isNew, conv, stream, loading, outgoing, attached, limits, settings, choosing, error, answered, limitsTimer }
+  following: true,
+  pendingDelete: null,
+  creating: null,
+};
+
+// --- Helpers ---
+
+function sessionPlace(s) {
+  const folder = s._meta?.folder;
+  if (folder) return clean(folder);
+  const cwd = s.cwd || "";
+  return clean(cwd.replace(/\/+$/, "").split("/").pop() || cwd);
+}
+
+function folderPlace(f) {
+  return clean(f.folder || f.cwd.replace(/\/+$/, "").split("/").pop() || f.cwd);
+}
+
+function isOld(s, nowMs) {
+  const t = Date.parse(s.updatedAt || "");
+  if (!Number.isFinite(t)) return false;
+  return nowMs - t > OLD_MS && !s._meta?.running && !(s._meta?.pendingPermissions > 0);
+}
+
+function relativeAge(iso) {
+  const t = Date.parse(iso || "");
+  if (!Number.isFinite(t)) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (sec < 60) return "Just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
+}
+
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(() => (btn.textContent = prev), 1200);
+    } else {
+      toast("Copied");
+    }
+  } catch {
+    toast("Could not copy");
+  }
+}
+
+function genId() {
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+// --- Server & Session List ---
+
+function updateServerStatus() {
+  const el = $("server-status");
+  if (!state.online) {
+    el.textContent = "Reconnecting…";
+    el.classList.add("warn");
+  } else if (state.info?.agent && !state.info.agent.ready) {
+    el.textContent = "The agent is starting…";
+    el.classList.add("warn");
+  } else {
+    el.textContent = state.info?.serverName || "localhost";
+    el.classList.remove("warn");
+  }
+}
+
+function renderSessions() {
+  const list = $("sessions-list");
+  const empty = $("sessions-empty");
+  list.textContent = "";
+
+  if (!state.sessionsLoaded) {
+    empty.textContent = "Loading…";
+    empty.classList.remove("hidden");
+    return;
+  }
+  if (!state.sessions.length) {
+    empty.textContent = "No conversations yet";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  const sorted = [...state.sessions].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  const now = Date.now();
+  const recent = [];
+  const older = [];
+  for (const s of sorted) (isOld(s, now) ? older : recent).push(s);
+
+  const addRow = (s) => {
+    const row = document.createElement("div");
+    row.className = "session-row" + (state.active?.id === s.sessionId ? " active" : "");
+    row.addEventListener("click", () => openExisting(s));
+
+    const body = document.createElement("div");
+    body.className = "session-body";
+
+    const title = document.createElement("div");
+    title.className = "session-title";
+    title.textContent = clean(s.title || "").replace(/\n/g, " ").trim() || "Untitled";
+
+    const folder = document.createElement("div");
+    folder.className = "session-folder";
+    folder.textContent = sessionPlace(s);
+
+    const meta = document.createElement("div");
+    meta.className = "session-meta";
+    const m = s._meta || {};
+    let statusText = null;
+    if (m.pendingPermissions > 0) {
+      statusText = "● Needs an answer";
+      meta.classList.add("asking");
+    } else if (m.running) {
+      statusText = "● Working";
+      meta.classList.add("running");
+    } else if (m.terminal) {
+      statusText = "● Open in a terminal";
+      meta.classList.add("terminal");
+    }
+    const parts = [statusText, m.agent ? clean(m.agent) : null, relativeAge(s.updatedAt)].filter(Boolean);
+    meta.textContent = parts.join(" · ");
+
+    body.append(title, folder, meta);
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "session-del";
+    del.title = "Delete conversation";
+    del.textContent = "×";
+    del.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      confirmDelete(s);
+    });
+
+    row.append(body, del);
+    list.append(row);
+  };
+
+  for (const s of recent) addRow(s);
+  if (older.length) {
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "older-toggle";
+    const label = older.length === 1 ? "1 older conversation" : `${older.length} older conversations`;
+    toggle.textContent = (state.showOlder ? "▾ " : "▸ ") + label;
+    toggle.addEventListener("click", () => {
+      state.showOlder = !state.showOlder;
+      renderSessions();
+    });
+    list.append(toggle);
+    if (state.showOlder) for (const s of older) addRow(s);
+  }
+}
+
+function upsertSession(session) {
+  const idx = state.sessions.findIndex((s) => s.sessionId === session.sessionId);
+  if (idx >= 0) {
+    const prevSeq = state.sessions[idx]._meta?.lastSeq || 0;
+    const nextSeq = session._meta?.lastSeq || 0;
+    if (nextSeq >= prevSeq) state.sessions[idx] = session;
+  } else {
+    state.sessions.push(session);
+  }
+  renderSessions();
+}
+
+function removeSession(sessionId) {
+  state.sessions = state.sessions.filter((s) => s.sessionId !== sessionId);
+  renderSessions();
+  if (state.active?.id === sessionId) {
+    closeActive(false);
+    toast("Conversation deleted");
+  }
+}
+
+async function refreshSessions() {
+  try {
+    const data = await api.sessions();
+    state.sessions = data.sessions || [];
+    state.sessionsLoaded = true;
+    renderSessions();
+  } catch (err) {
+    toast(err.message || "Could not refresh");
+  }
+}
+
+// --- Active Conversation Lifecycle ---
+
+function closeActive(discardIfEmpty = true) {
+  const cur = state.active;
+  if (!cur) return;
+  cur.stream?.close();
+  clearInterval(cur.limitsTimer);
+  if (discardIfEmpty && cur.isNew && cur.id && !cur.conv.items.length && !cur.outgoing.length) {
+    api.deleteSession(cur.id).catch(() => {});
+  }
+  state.active = null;
+  state.creating = null;
+  $("chat-pane").classList.add("hidden");
+  $("welcome").classList.remove("hidden");
+  $("app").classList.remove("in-chat");
+  if (location.hash) history.replaceState(null, "", "#");
+  renderSessions();
+}
+
+function openConversation(id, cwd, agent, initialSession = null) {
+  if (id && state.active?.id === id) {
+    $("app").classList.add("in-chat");
+    return;
+  }
+  closeActive(true);
+  const conv = new Conversation(cwd);
+  if (initialSession) conv.applySession(initialSession);
+
+  const chat = {
+    id,
+    cwd,
+    agent,
+    isNew: !id,
+    conv,
+    stream: null,
+    loading: Boolean(id),
+    outgoing: [],
+    attached: [],
+    limits: [],
+    settings: null,
+    choosing: false,
+    error: null,
+    answered: null,
+    askedId: null,
+    limitsTimer: null,
+  };
+  state.active = chat;
+  state.following = true;
+
+  $("transcript-items").textContent = "";
+  $("transcript-outgoing").textContent = "";
+  $("welcome").classList.add("hidden");
+  $("chat-pane").classList.remove("hidden");
+  $("app").classList.add("in-chat");
+  $("message-input").value = "";
+  autoSizeInput();
+
+  if (id) {
+    history.replaceState(null, "", `#/session/${encodeURIComponent(id)}`);
+    startFollowing(chat);
+  }
+  renderSessions();
+  renderChatStatus();
+  renderTranscript(true);
+  $("message-input").focus();
+}
+
+function openExisting(session) {
+  openConversation(session.sessionId, session.cwd, null, session);
+}
+
+function startFollowing(chat) {
+  chat.stream?.close();
+  chat.stream = api.streamSession(
+    chat.id,
+    () => chat.conv.lastSeq,
+    {
+      init(data) {
+        if (state.active !== chat) return;
+        if (data.reset) {
+          chat.conv.reset();
+          $("transcript-items").textContent = "";
+        }
+        if (data.session) chat.conv.applySession(data.session);
+        if (chat.conv.complete) {
+          chat.loading = false;
+          chat.error = null;
+        }
+        renderTranscript(false);
+        renderChatStatus();
+      },
+      update(data) {
+        if (state.active !== chat) return;
+        const wasRunning = chat.conv.running;
+        chat.conv.applyEvent(data.seq, data.update);
+        if (wasRunning && !chat.conv.running) fetchUsage(chat);
+        if (chat.conv.complete) {
+          chat.loading = false;
+          chat.error = null;
+        }
+        pruneArrivedOutgoing(chat);
+        renderTranscript(false);
+        renderChatStatus();
+      },
+      session(data) {
+        if (state.active !== chat) return;
+        const wasRunning = chat.conv.running;
+        if (data.session) chat.conv.applySession(data.session);
+        if (wasRunning && !chat.conv.running) fetchUsage(chat);
+        if (chat.conv.complete) chat.loading = false;
+        renderTranscript(false);
+        renderChatStatus();
+      },
+      deleted() {
+        if (state.active !== chat) return;
+        closeActive(false);
+        toast("Conversation deleted");
+      },
+      agent(agentState) {
+        if (state.info) state.info.agent = agentState;
+        updateServerStatus();
+        renderChatStatus();
+      },
+    },
+  );
+  fetchUsage(chat);
+  clearInterval(chat.limitsTimer);
+  chat.limitsTimer = setInterval(() => fetchUsage(chat), 60_000);
+}
+
+async function ensureSession(chat) {
+  if (chat.id) return chat.id;
+  if (state.creating) return state.creating;
+  state.creating = api
+    .newSession(chat.cwd, chat.agent)
+    .then((created) => {
+      const s = created.session;
+      chat.id = s.sessionId;
+      chat.conv.applySession(s);
+      upsertSession(s);
+      history.replaceState(null, "", `#/session/${encodeURIComponent(chat.id)}`);
+      startFollowing(chat);
+      renderChatStatus();
+      return chat.id;
+    })
+    .finally(() => {
+      state.creating = null;
+    });
+  return state.creating;
+}
+
+function pruneArrivedOutgoing(chat) {
+  const before = chat.outgoing.length;
+  chat.outgoing = chat.outgoing.filter((m) => !chat.conv.hasMessage(m.id));
+  if (chat.outgoing.length !== before) renderOutgoing(chat);
+}
+
+async function fetchUsage(chat) {
+  if (!chat.id) return;
+  try {
+    const res = await api.usage(chat.id);
+    if (state.active === chat) {
+      chat.limits = res.limits || [];
+      renderUsage(chat);
+    }
+  } catch {
+    // ignore transient usage errors
+  }
+}
+
+// --- Transcript Rendering (Incremental) ---
+
+function renderTranscript(forceAll) {
+  const chat = state.active;
+  if (!chat) return;
+  const conv = chat.conv;
+  const container = $("transcript-items");
+  const from = forceAll ? 0 : conv.takeChanged();
+  if (forceAll) conv.takeChanged();
+
+  if (from < container.children.length) {
+    while (container.children.length > from) container.lastChild.remove();
+  }
+  for (let i = from; i < conv.items.length; i++) {
+    container.append(buildItemNode(chat, i, conv.items[i]));
+  }
+
+  renderOutgoing(chat);
+
+  const empty = $("transcript-empty");
+  const hasAnything = conv.items.length > 0 || chat.outgoing.length > 0;
+  empty.classList.toggle("hidden", hasAnything);
+  if (!hasAnything) empty.textContent = chat.loading ? "Loading…" : "What should the agent do?";
+
+  if (state.following) scrollToBottom();
+}
+
+function renderOutgoing(chat) {
+  const out = $("transcript-outgoing");
+  out.textContent = "";
+  for (const m of chat.outgoing) {
+    if (m.text.trim()) {
+      const bubble = document.createElement("div");
+      bubble.className = "msg-user sending";
+      bubble.textContent = clean(m.text).replace(/^\n+|\n+$/g, "");
+      out.append(bubble);
+    }
+    if (m.attached.length) {
+      const row = document.createElement("div");
+      row.className = "pics-row mine sending";
+      for (const att of m.attached) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "thumb-btn";
+        const img = document.createElement("img");
+        img.src = att.previewUrl;
+        img.alt = "Attached picture";
+        btn.append(img);
+        row.append(btn);
+      }
+      out.append(row);
+    }
+  }
+}
+
+function buildItemNode(chat, index, item) {
+  const slot = document.createElement("div");
+  slot.className = "item-slot";
+  const conv = chat.conv;
+
+  if (item.type === "message") {
+    if (item.role === "user") {
+      const text = clean(item.text).replace(/^\n+|\n+$/g, "");
+      if (text) {
+        const bubble = document.createElement("div");
+        bubble.className = "msg-user";
+        bubble.textContent = text;
+        slot.append(bubble);
+      }
+      if (item.pictures.length) slot.append(buildPicturesRow(chat.id, item.pictures, true));
+    } else {
+      const thought = item.role === "thought";
+      const { blocks, linked } = conv.getBlocks(item);
+      for (const block of blocks) slot.append(renderBlock(block, thought, copyText));
+      const allPics = [...linked, ...item.pictures];
+      if (allPics.length) slot.append(buildPicturesRow(chat.id, allPics, false));
+    }
+    return slot;
+  }
+
+  if (item.type === "call") {
+    const desc = conv.describeCall(index, item);
+    const box = document.createElement("div");
+    box.className = "call-box";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = `call-head ${desc.state}` + (desc.hasDetails ? " clickable" : "");
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "call-title";
+    const prefix = desc.hasDetails ? (desc.expanded ? "▾ " : "▸ ") : "";
+    titleSpan.textContent = prefix + desc.title.slice(0, 300).replace(/\s*\n\s*/g, " ");
+    head.append(titleSpan);
+    if (desc.result) {
+      const resSpan = document.createElement("span");
+      resSpan.className = "call-result";
+      resSpan.textContent = desc.result;
+      head.append(resSpan);
+    }
+    if (desc.hasDetails) {
+      head.addEventListener("click", () => {
+        if (conv.expanded.has(index)) conv.expanded.delete(index);
+        else conv.expanded.add(index);
+        const container = $("transcript-items");
+        if (container.children[index]) container.replaceChild(buildItemNode(chat, index, item), container.children[index]);
+      });
+    }
+    box.append(head);
+
+    if (desc.expanded && desc.lines.length) {
+      const pre = document.createElement("pre");
+      pre.className = "call-lines";
+      appendColoredLines(pre, desc.lines);
+      box.append(pre);
+      if (desc.hidden > 0) {
+        const more = document.createElement("div");
+        more.className = "call-more";
+        more.textContent = desc.hidden === 1 ? "… 1 more line" : `… ${desc.hidden} more lines`;
+        box.append(more);
+      }
+    }
+    slot.append(box);
+    if (item.status === "done" && item.pictures.length) {
+      slot.append(buildPicturesRow(chat.id, item.pictures, false));
+    }
+    return slot;
+  }
+
+  if (item.type === "permission") {
+    if (item.state === "waiting") return slot;
+    const title = conv.callTitle(item.call);
+    const note = document.createElement("div");
+    if (item.state === "cancelled") {
+      note.className = "note-row refused";
+      note.textContent = `Not answered: ${title}`;
+    } else {
+      const allows = item.answer?.allows !== false;
+      note.className = `note-row ${allows ? "allowed" : "refused"}`;
+      const prefix = item.answer ? `${clean(item.answer.name)}: ` : "";
+      note.textContent = prefix + title;
+    }
+    slot.append(note);
+    return slot;
+  }
+
+  if (item.type === "ending") {
+    const note = document.createElement("div");
+    if (item.reason === "cancelled") {
+      note.className = "note-row stopped";
+      note.textContent = "Stopped.";
+    } else if (item.reason === "interrupted") {
+      note.className = "note-row stopped";
+      note.textContent = "The agent was interrupted. Send a message to go on.";
+    } else {
+      note.className = "note-row error";
+      note.textContent = clean(`The agent stopped: ${item.error || item.reason.replace(/_/g, " ")}`);
+    }
+    slot.append(note);
+    return slot;
+  }
+
+  return slot;
+}
+
+function appendColoredLines(pre, lines) {
+  lines.forEach((line, i) => {
+    const span = document.createElement("span");
+    span.className = `line-${line.kind}`;
+    span.textContent = line.text + (i < lines.length - 1 ? "\n" : "");
+    pre.append(span);
+  });
+}
+
+function buildPicturesRow(sessionId, pictures, mine) {
+  const row = document.createElement("div");
+  row.className = "pics-row" + (mine ? " mine" : "");
+  for (const pic of pictures) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "thumb-btn";
+    const name = pic.path ? clean(pic.path.replace(/\/+$/, "").split("/").pop()) : "Picture";
+    if (!sessionId) {
+      const miss = document.createElement("span");
+      miss.className = "thumb-missing";
+      miss.textContent = name;
+      btn.append(miss);
+    } else {
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.alt = name;
+      img.src = api.pictureUrl(sessionId, pic, 400);
+      img.addEventListener("error", () => {
+        btn.textContent = "";
+        const miss = document.createElement("span");
+        miss.className = "thumb-missing";
+        miss.textContent = `${name}\nnot available`;
+        btn.append(miss);
+      });
+      btn.append(img);
+      btn.addEventListener("click", () => openLightbox(sessionId, pic, name));
+    }
+    row.append(btn);
+  }
+  return row;
+}
+
+function scrollToBottom() {
+  const el = $("transcript");
+  requestAnimationFrame(() => {
+    el.scrollTop = el.scrollHeight;
+  });
+}
+
+// --- Chat Status, Usage, Plan, Permissions, Attached ---
+
+function currentModelLabel(chat) {
+  const listed = state.sessions.find((s) => s.sessionId === chat.id);
+  const model = chat.conv.model || listed?._meta?.model;
+  const thinking = chat.conv.thinking || listed?._meta?.thinking;
+  return [model, thinking].filter(Boolean).map(clean).join(" · ");
+}
+
+function renderChatStatus() {
+  const chat = state.active;
+  if (!chat) return;
+  const conv = chat.conv;
+  const question = conv.waiting && conv.waiting.requestId !== chat.answered ? conv.waiting : null;
+
+  $("chat-title").textContent = clean(conv.title || "") || (chat.id ? "Untitled" : "New");
+
+  let subtitle = clean((chat.cwd || "").replace(/\/+$/, "").split("/").pop() || chat.cwd || "");
+  if (!state.online) subtitle = "Cannot reach yondd";
+  else if (state.info?.agent && !state.info.agent.ready) subtitle = "The agent is starting…";
+  else if (question) subtitle = "Needs an answer";
+  else if (conv.running) subtitle = "Working";
+  $("chat-subtitle").textContent = subtitle;
+
+  $("settings-btn").classList.toggle("hidden", conv.terminal);
+  $("terminal-bar").classList.toggle("hidden", !conv.terminal);
+  $("composer").classList.toggle("hidden", conv.terminal);
+  $("stop-btn").classList.toggle("hidden", !conv.running);
+
+  const errBar = $("error-bar");
+  errBar.classList.toggle("hidden", !chat.error);
+  if (chat.error) errBar.textContent = clean(chat.error);
+
+  const planBar = $("plan-bar");
+  const steps = conv.running ? conv.plan : [];
+  const activeStep = steps.find((s) => s.status === "running") || steps.find((s) => s.status === "waiting");
+  if (activeStep) {
+    planBar.textContent = `Step ${steps.indexOf(activeStep) + 1} of ${steps.length}: ${clean(activeStep.title)}`;
+    planBar.classList.remove("hidden");
+  } else {
+    planBar.classList.add("hidden");
+  }
+
+  $("working-indicator").classList.toggle("hidden", !(conv.running && !question));
+  renderUsage(chat);
+  renderQuestion(chat, question);
+  renderAttached(chat);
+  if ($("settings-dialog").open) renderSettingsDialog();
+}
+
+function setMeter(elId, pct) {
+  const el = $(elId);
+  const fill = el.querySelector(".meter-fill");
+  const pctEl = el.querySelector(".meter-pct");
+  el.classList.remove("high", "critical");
+  if (pct == null) {
+    fill.style.width = "0%";
+    pctEl.textContent = "—";
+    return;
+  }
+  const clamped = Math.max(0, Math.min(100, pct));
+  fill.style.width = `${clamped}%`;
+  pctEl.textContent = `${clamped}%`;
+  if (clamped >= 90) el.classList.add("critical");
+  else if (clamped >= 75) el.classList.add("high");
+}
+
+function contextPercent(ctx) {
+  if (!ctx || !ctx.size) return null;
+  if (ctx.used === 0) return 0;
+  return Math.max(1, Math.round((ctx.used * 100) / ctx.size));
+}
+
+function renderUsage(chat) {
+  const bar = $("usage-bar");
+  bar.classList.toggle("hidden", !chat.id);
+  if (!chat.id) return;
+  $("usage-model").textContent = currentModelLabel(chat);
+  setMeter("meter-context", contextPercent(chat.conv.context));
+  const sess = chat.limits.find((l) => l.kind === "session");
+  const week = chat.limits.find((l) => l.kind === "week");
+  setMeter("meter-session", sess ? 100 - sess.remaining : null);
+  setMeter("meter-week", week ? 100 - week.remaining : null);
+}
+
+function renderQuestion(chat, question) {
+  const panel = $("question-panel");
+  const nextId = question ? question.requestId : null;
+  if (chat.askedId === nextId) return;
+  chat.askedId = nextId;
+  panel.classList.toggle("hidden", !question);
+  if (!question) return;
+
+  const desc = chat.conv.describeQuestion(question);
+  $("question-title").textContent = desc.title;
+  const cmdEl = $("question-command");
+  cmdEl.classList.toggle("hidden", !desc.command);
+  if (desc.command) cmdEl.textContent = desc.command;
+
+  const linesEl = $("question-lines");
+  linesEl.textContent = "";
+  linesEl.classList.toggle("hidden", !desc.lines.length);
+  if (desc.lines.length) appendColoredLines(linesEl, desc.lines);
+
+  const opts = $("question-options");
+  opts.textContent = "";
+  for (const opt of question.options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "opt-btn" + (opt.allows === true ? " allow" : opt.allows === false ? " reject" : "");
+    btn.textContent = clean(opt.name);
+    btn.addEventListener("click", () => answerPermission(chat, question, opt));
+    opts.append(btn);
+  }
+  if (state.following) scrollToBottom();
+}
+
+async function answerPermission(chat, question, option) {
+  chat.answered = question.requestId;
+  renderChatStatus();
+  try {
+    await api.answerPermission(chat.id, question.requestId, option.id);
+  } catch (err) {
+    if (err.code !== -32002) {
+      chat.answered = null;
+      chat.error = err.message;
+      renderChatStatus();
+    }
+  }
+}
+
+function renderAttached(chat) {
+  const strip = $("attached-strip");
+  const items = chat.conv.terminal ? [] : chat.attached;
+  strip.classList.toggle("hidden", !items.length);
+  strip.textContent = "";
+  for (const att of items) {
+    const box = document.createElement("div");
+    box.className = "attached-item";
+    const img = document.createElement("img");
+    img.src = att.previewUrl;
+    img.alt = "Attached picture";
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "attached-remove";
+    rm.title = "Remove picture";
+    rm.textContent = "×";
+    rm.addEventListener("click", () => {
+      chat.attached = chat.attached.filter((a) => a !== att);
+      renderAttached(chat);
+    });
+    box.append(img, rm);
+    strip.append(box);
+  }
+}
+
+// --- Sending, Steering, Picture Attachment ---
+
+async function encodeImageFile(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  try {
+    const longest = Math.max(bmp.width, bmp.height);
+    const scale = longest > MAX_SENT_PX ? MAX_SENT_PX / longest : 1;
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(bmp, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+    const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    return { mimeType: "image/jpeg", data: base64, previewUrl: dataUrl };
+  } finally {
+    bmp.close();
+  }
+}
+
+async function attachFiles(files) {
+  const chat = state.active;
+  if (!chat || chat.conv.terminal) return;
+  for (const file of files) {
+    if (!file.type.startsWith("image/")) continue;
+    if (chat.attached.length >= MAX_ATTACHED) break;
+    try {
+      const encoded = await encodeImageFile(file);
+      if (!chat.attached.some((a) => a.data === encoded.data)) {
+        chat.attached.push(encoded);
+        renderAttached(chat);
+      }
+    } catch {
+      toast("This picture cannot be read.");
+    }
+  }
+}
+
+async function sendMessage() {
+  const chat = state.active;
+  if (!chat || chat.conv.terminal) return;
+  const input = $("message-input");
+  const text = input.value;
+  if (!text.trim() && !chat.attached.length) return;
+
+  const attached = chat.attached;
+  chat.attached = [];
+  chat.error = null;
+  input.value = "";
+  autoSizeInput();
+  state.following = true;
+
+  const outgoing = { id: genId(), text: text.replace(/^\n+|\n+$/g, ""), attached };
+  chat.outgoing.push(outgoing);
+  renderAttached(chat);
+  renderOutgoing(chat);
+  renderChatStatus();
+  scrollToBottom();
+
+  const promptBlocks = [];
+  if (outgoing.text || !attached.length) promptBlocks.push({ type: "text", text: outgoing.text });
+  for (const att of attached) promptBlocks.push({ type: "image", mimeType: att.mimeType, data: att.data });
+
+  try {
+    const id = await ensureSession(chat);
+    await api.prompt(id, promptBlocks, outgoing.id);
+    if (state.active === chat) {
+      chat.outgoing = chat.outgoing.filter((m) => m !== outgoing);
+      renderOutgoing(chat);
+    }
+  } catch (err) {
+    if (state.active === chat) {
+      chat.outgoing = chat.outgoing.filter((m) => m !== outgoing);
+      const current = input.value;
+      input.value = [outgoing.text, current].filter((s) => s.trim()).join("\n\n");
+      autoSizeInput();
+      chat.attached = [...attached, ...chat.attached].slice(0, MAX_ATTACHED);
+      chat.error = `Not sent: ${err.message}`;
+      renderOutgoing(chat);
+      renderAttached(chat);
+      renderChatStatus();
+    }
+  }
+}
+
+function autoSizeInput() {
+  const el = $("message-input");
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+}
+
+// --- Modals: New Conversation, Settings, Usage, Delete, Lightbox ---
+
+async function openNewDialog() {
+  const dlg = $("new-dialog");
+  const agents = state.info?.agents || [];
+  const agentSec = $("new-agent-section");
+  const agentGroup = $("new-agents");
+  agentGroup.textContent = "";
+
+  if (agents.length > 1) {
+    agentSec.classList.remove("hidden");
+    const lastAgent = state.sessions[0]?._meta?.agent;
+    const defaultIdx = Math.max(0, agents.findIndex((a) => a.name === lastAgent));
+    agents.forEach((agent, i) => {
+      const lbl = document.createElement("label");
+      lbl.className = "radio-chip";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "new-agent";
+      radio.value = agent.id;
+      if (i === defaultIdx) radio.checked = true;
+      lbl.append(radio, document.createTextNode(clean(agent.name)));
+      agentGroup.append(lbl);
+    });
+  } else {
+    agentSec.classList.add("hidden");
+  }
+
+  const used = state.sessions.map((s) => ({ cwd: s.cwd, folder: s._meta?.folder ?? s.cwd }));
+  let remote = [];
+  try {
+    remote = (await api.folders()).folders || [];
+  } catch {
+    remote = [];
+  }
+  const seen = new Set();
+  const folders = [];
+  for (const f of [...used, ...remote]) {
+    if (f.cwd && !seen.has(f.cwd)) {
+      seen.add(f.cwd);
+      folders.push(f);
+    }
+  }
+
+  const list = $("folder-list");
+  list.textContent = "";
+  const chosenAgent = () => dlg.querySelector('input[name="new-agent"]:checked')?.value || null;
+  for (const f of folders) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "folder-item";
+    btn.textContent = folderPlace(f);
+    btn.title = f.cwd;
+    btn.addEventListener("click", () => {
+      dlg.close();
+      openConversation(null, f.cwd, chosenAgent());
+    });
+    list.append(btn);
+  }
+  list.parentElement.classList.toggle("hidden", !folders.length);
+  $("folder-input").value = folders[0]?.folder || "";
+  dlg.showModal();
+  if (!folders.length) $("folder-input").focus();
+}
+
+async function openSettingsDialog() {
+  const chat = state.active;
+  if (!chat || chat.conv.terminal) return;
+  const dlg = $("settings-dialog");
+  chat.error = null;
+  chat.settings = null;
+  dlg.showModal();
+  renderSettingsDialog();
+  try {
+    const id = await ensureSession(chat);
+    const res = await api.options(id);
+    if (state.active === chat) {
+      chat.settings = res.configOptions || [];
+      renderSettingsDialog();
+    }
+  } catch (err) {
+    if (state.active === chat) {
+      chat.error = err.message;
+      renderSettingsDialog();
+    }
+  }
+}
+
+function renderSettingsDialog() {
+  const chat = state.active;
+  if (!chat) return;
+  const opts = chat.settings || [];
+  const enabled = !chat.choosing && !chat.conv.terminal && chat.settings != null;
+
+  const fillSelect = (rowId, selId, category) => {
+    const opt = opts.find((o) => o.category === category && o.options?.length);
+    const row = $(rowId);
+    row.classList.toggle("hidden", !opt);
+    if (!opt) return;
+    const sel = $(selId);
+    sel.dataset.configId = opt.id;
+    sel.textContent = "";
+    for (const c of opt.options) {
+      const o = document.createElement("option");
+      o.value = c.value;
+      o.textContent = clean(c.name || c.value);
+      if (c.value === opt.currentValue) o.selected = true;
+      sel.append(o);
+    }
+    sel.disabled = !enabled;
+  };
+
+  fillSelect("setting-model-row", "setting-model", "model");
+  fillSelect("setting-thinking-row", "setting-thinking", "thought_level");
+
+  const mode = opts.find((o) => o.category === "mode");
+  const acceptChoice = mode?.options?.find((c) => ACCEPT_MODES.has(c.value))?.value || null;
+  const acceptAll = opts.find((o) => o.id === ACCEPT_ALL_ID);
+  const allOn = acceptAll?.currentValue === "on";
+
+  $("setting-accept-row").classList.toggle("hidden", !acceptChoice);
+  const acceptBox = $("setting-accept");
+  acceptBox.dataset.configId = mode?.id || "";
+  acceptBox.dataset.acceptValue = acceptChoice || "";
+  acceptBox.checked = Boolean((acceptChoice && mode.currentValue === acceptChoice) || allOn);
+  acceptBox.disabled = !enabled || allOn;
+
+  $("setting-accept-all-row").classList.toggle("hidden", !acceptAll);
+  const allBox = $("setting-accept-all");
+  allBox.checked = allOn;
+  allBox.disabled = !enabled;
+
+  const note = $("setting-note");
+  note.classList.toggle("hidden", !acceptChoice && !acceptAll);
+  note.classList.toggle("warn", allOn);
+  note.textContent = allOn
+    ? "The agent runs commands without asking. It can change or delete anything in its folder on the computer, and use the network."
+    : "The agent still asks before it runs commands.";
+
+  const status = $("setting-status");
+  const text = chat.error ? clean(chat.error) : chat.settings == null ? "Loading…" : "";
+  status.classList.toggle("hidden", !text);
+  status.textContent = text;
+}
+
+async function chooseOption(configId, value) {
+  const chat = state.active;
+  if (!chat || !configId) return;
+  chat.choosing = true;
+  chat.error = null;
+  renderSettingsDialog();
+  try {
+    const id = await ensureSession(chat);
+    const res = await api.setOption(id, configId, value);
+    if (state.active === chat) {
+      chat.settings = res.configOptions || [];
+      fetchUsage(chat);
+    }
+  } catch (err) {
+    if (state.active === chat) chat.error = err.message;
+  } finally {
+    if (state.active === chat) {
+      chat.choosing = false;
+      renderSettingsDialog();
+      renderChatStatus();
+    }
+  }
+}
+
+function openUsageDialog() {
+  const chat = state.active;
+  if (!chat || !chat.id) return;
+  const ctx = chat.conv.context;
+  const ctxLine = ctx
+    ? `Context: ${contextPercent(ctx)}% used\n${ctx.used.toLocaleString()} of ${ctx.size.toLocaleString()} tokens`
+    : "Context: not known yet";
+
+  const describeLimit = (label, kind) => {
+    const lim = chat.limits.find((l) => l.kind === kind);
+    if (!lim) return `${label}: not known yet`;
+    const used = `${label}: ${100 - lim.remaining}% used`;
+    if (!lim.resetsAt) return used;
+    const d = new Date(lim.resetsAt);
+    return Number.isNaN(d.getTime()) ? used : `${used}\nResets ${d.toLocaleString()}`;
+  };
+
+  $("usage-dialog-title").textContent = currentModelLabel(chat) || "Usage";
+  $("usage-dialog-body").textContent = [
+    ctxLine,
+    describeLimit("Session limit (5 hours)", "session"),
+    describeLimit("Weekly limit", "week"),
+  ].join("\n\n");
+  $("usage-dialog").showModal();
+}
+
+function confirmDelete(session) {
+  state.pendingDelete = session;
+  $("delete-dialog-title").textContent = `Delete “${clean(session.title || "") || sessionPlace(session)}”?`;
+  $("delete-dialog").showModal();
+}
+
+function openLightbox(sessionId, pic, name) {
+  const img = $("lightbox-img");
+  img.classList.remove("zoomed");
+  img.src = api.pictureUrl(sessionId, pic, null);
+  img.alt = name;
+  $("lightbox-caption").textContent = pic.path ? name : "";
+  $("picture-dialog").showModal();
+}
+
+// --- Event Wiring & Boot ---
+
+function wireEvents() {
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", () => btn.closest("dialog")?.close());
+  });
+  document.querySelectorAll("dialog").forEach((dlg) => {
+    dlg.addEventListener("click", (ev) => {
+      if (ev.target === dlg) dlg.close();
+    });
+  });
+
+  $("refresh-sessions-btn").addEventListener("click", refreshSessions);
+  $("new-session-btn").addEventListener("click", openNewDialog);
+  $("back-btn").addEventListener("click", () => $("app").classList.remove("in-chat"));
+  $("settings-btn").addEventListener("click", openSettingsDialog);
+  $("usage-bar").addEventListener("click", openUsageDialog);
+  $("usage-bar").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") openUsageDialog();
+  });
+
+  $("error-bar").addEventListener("click", () => {
+    if (state.active) {
+      state.active.error = null;
+      renderChatStatus();
+    }
+  });
+
+  $("send-btn").addEventListener("click", sendMessage);
+  $("stop-btn").addEventListener("click", async () => {
+    if (!state.active?.id) return;
+    try {
+      await api.cancel(state.active.id);
+    } catch (err) {
+      state.active.error = err.message;
+      renderChatStatus();
+    }
+  });
+  $("terminal-refresh-btn").addEventListener("click", async () => {
+    if (!state.active?.id) return;
+    state.following = true;
+    try {
+      await api.refresh(state.active.id);
+    } catch (err) {
+      state.active.error = err.message;
+      renderChatStatus();
+    }
+  });
+
+  const input = $("message-input");
+  input.addEventListener("input", autoSizeInput);
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendMessage();
+    }
+  });
+  input.addEventListener("paste", (ev) => {
+    const files = [...(ev.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) {
+      ev.preventDefault();
+      attachFiles(files);
+    }
+  });
+
+  const composer = $("composer");
+  composer.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    composer.classList.add("drag-over");
+  });
+  composer.addEventListener("dragleave", () => composer.classList.remove("drag-over"));
+  composer.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    composer.classList.remove("drag-over");
+    if (ev.dataTransfer?.files?.length) attachFiles([...ev.dataTransfer.files]);
+  });
+
+  $("attach-btn").addEventListener("click", () => $("file-input").click());
+  $("file-input").addEventListener("change", (ev) => {
+    const files = [...(ev.target.files || [])];
+    ev.target.value = "";
+    if (files.length) attachFiles(files);
+  });
+
+  $("transcript").addEventListener("scroll", (ev) => {
+    const el = ev.target;
+    state.following = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  });
+
+  $("new-dialog").querySelector("form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const cwd = $("folder-input").value.trim();
+    if (!cwd) return;
+    const agent = $("new-dialog").querySelector('input[name="new-agent"]:checked')?.value || null;
+    $("new-dialog").close();
+    openConversation(null, cwd, agent);
+  });
+
+  $("setting-model").addEventListener("change", (ev) => chooseOption(ev.target.dataset.configId, ev.target.value));
+  $("setting-thinking").addEventListener("change", (ev) => chooseOption(ev.target.dataset.configId, ev.target.value));
+  $("setting-accept").addEventListener("change", (ev) => {
+    const val = ev.target.checked ? ev.target.dataset.acceptValue : "default";
+    chooseOption(ev.target.dataset.configId, val);
+  });
+  $("setting-accept-all").addEventListener("change", (ev) => chooseOption(ACCEPT_ALL_ID, ev.target.checked ? "on" : "off"));
+
+  $("delete-confirm-btn").addEventListener("click", async () => {
+    const target = state.pendingDelete;
+    $("delete-dialog").close();
+    if (!target) return;
+    try {
+      await api.deleteSession(target.sessionId);
+      removeSession(target.sessionId);
+    } catch (err) {
+      toast(err.message || "Could not delete");
+    }
+  });
+
+  $("lightbox-img").addEventListener("click", (ev) => ev.target.classList.toggle("zoomed"));
+}
+
+async function boot() {
+  wireEvents();
+  try {
+    state.info = await api.info();
+  } catch {
+    state.info = null;
+  }
+  updateServerStatus();
+
+  const openFromHash = () => {
+    const m = /^#\/session\/(.+)$/.exec(location.hash);
+    if (!m) {
+      if (state.active) closeActive(true);
+      return;
+    }
+    const id = decodeURIComponent(m[1]);
+    if (state.active?.id === id) return;
+    const found = state.sessions.find((s) => s.sessionId === id);
+    if (found) openExisting(found);
+  };
+  window.addEventListener("hashchange", openFromHash);
+
+  state.sessionsStream = api.streamSessions({
+    onOpen() {
+      state.online = true;
+      updateServerStatus();
+      renderChatStatus();
+    },
+    onError() {
+      state.online = false;
+      updateServerStatus();
+      renderChatStatus();
+    },
+    sessions(data) {
+      state.online = true;
+      state.sessions = data.sessions || [];
+      state.sessionsLoaded = true;
+      if (state.info && data.agent) state.info.agent = data.agent;
+      updateServerStatus();
+      renderSessions();
+      if (!state.active) openFromHash();
+    },
+    changed(data) {
+      if (data.session) upsertSession(data.session);
+    },
+    deleted(data) {
+      if (data.sessionId) removeSession(data.sessionId);
+    },
+    agent(agentState) {
+      if (state.info) state.info.agent = agentState;
+      updateServerStatus();
+      renderChatStatus();
+    },
+  });
+
+  setInterval(renderSessions, 60_000);
+}
+
+boot();

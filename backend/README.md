@@ -15,10 +15,13 @@ It adds what ACP over stdio lacks for use from a phone:
 
 ## Use
 
-    uv run yondd run        # listens on port 7458, on all addresses
+    uv run yondd run        # listens on port 7458 (TLS), and localhost web UI on http://127.0.0.1:7459/
     uv run yondd pair       # shows a QR code and link for the phone
     uv run yondd devices
     uv run yondd revoke ID
+
+Pass `--web-port PORT` to pick another localhost port for the web client, `--no-web` to disable it, or `--web-dir DIR`
+while developing the frontend.
 
 `yondd.service` runs it as a systemd user service. Data is in `~/.local/share/yond`, or `$YOND_HOME`.
 

@@ -481,8 +481,8 @@ class Hub:
             except (RpcError, TimeoutError) as exc:
                 log.warning("could not set %s of session %s: %s", option, id, exc or "timeout")
 
-    async def picture(self, id: str, *, path: str | None = None, blob: str | None = None, height: int | None = None) -> dict:
-        """One of the session's own pictures, or a file, if it is where the agent may work or we are told to show from."""
+    async def picture_bytes(self, id: str, *, path: str | None = None, blob: str | None = None, height: int | None = None) -> tuple[str, bytes]:
+        """One of the session's own pictures, or a file, as `(mime_type, bytes)`."""
         session = self._require(id)
         self._require_allowed(session["cwd"])
         data = self.store.blob(id, blob) if blob else None
@@ -499,7 +499,11 @@ class Hub:
             return pictures.prepare(found, height)
 
         async with self._decoders:
-            mime_type, result = await asyncio.to_thread(work)
+            return await asyncio.to_thread(work)
+
+    async def picture(self, id: str, *, path: str | None = None, blob: str | None = None, height: int | None = None) -> dict:
+        """One of the session's own pictures, or a file, if it is where the agent may work or we are told to show from."""
+        mime_type, result = await self.picture_bytes(id, path=path, blob=blob, height=height)
         return {"mimeType": mime_type, "data": base64.b64encode(result).decode()}
 
     def answer_permission(self, id: str, request_id: str, option_id: str) -> None:
