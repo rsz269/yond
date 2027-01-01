@@ -91,6 +91,33 @@ or hooks in a project's `.claude/settings.json`.
 Sessions in other folders are not listed, and cannot be continued.
 `--no-sandbox` turns all of this off.
 
+## Cloud machines
+
+Agents can start Google Cloud machines, for example to measure on another processor, if the configuration says which:
+
+    [machines]
+    project = "my-project"
+    ssh_agent = "/run/user/1000/yond-ssh/agent.sock"  # one that the agents can use: its folder has to be in `read_only`
+    hours = 3                                         # unless the agent says otherwise
+    max_hours = 8
+
+    [machines.types.intel]
+    machine = "c4-standard-16"
+    zone = "europe-west4-a"
+    about = "Intel Emerald Rapids"                    # for the agent; optional, as are image, image_project, disk (GB) and disk_type
+
+`yondd` runs `gcloud` with your login, which the agents do not get. They get MCP tools from it: `list_machine_types`,
+`start_machine`, `machine_status` and `delete_machine`. Conversations opened from then on have them.
+
+- You are asked about each machine, by `yondd` itself: "accept all tool calls" does not count here.
+- There is one machine at a time, and only the conversation that started it can use or delete it.
+- Google deletes it after the agreed time, even if this computer is off. That cannot be extended. `yondd` deletes
+  it when the agent is done, when its time is up or when its conversation is deleted, and looks for forgotten ones.
+- It has no access to your Google account. The agent logs in as `agent` and may use `sudo` there. The key is made for
+  that one machine, and stays in the SSH agent: no agent can read it.
+
+`yondd machines` lists them, and `yondd machines --delete` deletes them all. Only those with the label `yond-machine` count.
+
 ## Sessions that are open in a terminal
 
 They can be read but not written to, and what is said there shows when one opens the session or refreshes it. `agy`

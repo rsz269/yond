@@ -29,6 +29,7 @@ MAX_HEADER_BYTES = 64 * 1024
 PING_INTERVAL = 20.0
 READ_TIMEOUT = 30.0
 MAX_SIGN_IN = 1024  # bytes
+MCP = "/mcp"  # for the agents, not for browsers: they get a token for each conversation
 
 MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -136,16 +137,25 @@ class WebServer:
         """Before anything else is read. Fails unless the request may go on."""
         if headers.get("host") != host:
             raise _HttpError(HTTPStatus.FORBIDDEN, f"Use http://{host}/")
-        if not path.startswith("/api/"):
+        if not path.startswith("/api/") and path != MCP:
             return
         if headers.get("origin", f"http://{host}") != f"http://{host}":
             raise _HttpError(HTTPStatus.FORBIDDEN, "Cross-origin requests are not allowed.")
+        if path == MCP:
+            if not self.hub.machines or self._token(headers) not in self.hub.tokens:
+                raise _HttpError(HTTPStatus.UNAUTHORIZED, "Not for you.", rpc.UNAUTHORIZED)
+            return
         if path != "/api/sign-in" and not self._device(headers):
             raise _HttpError(HTTPStatus.UNAUTHORIZED, "Not signed in.", rpc.UNAUTHORIZED)
 
     def _device(self, headers: dict[str, str]):
+        token = self._token(headers)
+        return self.hub.store.device(token) if token else None
+
+    @staticmethod
+    def _token(headers: dict[str, str]) -> str | None:
         scheme, _, token = headers.get("authorization", "").partition(" ")
-        return self.hub.store.device(token) if scheme == "Bearer" and token else None
+        return token if scheme == "Bearer" and token else None
 
     async def _read_request(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> tuple[str, str, dict[str, str], bytes] | None:
         try:
@@ -199,7 +209,10 @@ class WebServer:
         if path.startswith("/api/"):
             return await self._handle_api(method, path, query, headers, body, writer, keep_alive)
 
-        if method not in ("GET", "HEAD"):
+        if path == MCP and method == "POST":
+            await self._handle_mcp(headers, body, writer)
+            return True
+        if method not in ("GET", "HEAD") or path == MCP:
             raise _HttpError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed.")
         await self._serve_static(path, writer, head_only=(method == "HEAD"), keep_alive=keep_alive)
         return False
@@ -373,6 +386,20 @@ class WebServer:
                 keep_alive=keep_alive,
             )
             return False
+
+    async def _handle_mcp(self, headers: dict[str, str], body: bytes, writer: asyncio.StreamWriter) -> None:
+        machines = self.hub.machines
+        assert machines
+        try:
+            message = self._parse_json(body)
+        except (ValueError, TypeError) as exc:
+            raise _HttpError(HTTPStatus.BAD_REQUEST, str(exc), rpc.INVALID_REQUEST) from None
+        with machines.calling():
+            answer = await machines.answer(message, self.hub.tokens.get(self._token(headers) or ""))
+            if answer is None:
+                await self._send_bytes(writer, HTTPStatus.ACCEPTED, "application/json", b"", keep_alive=False)
+            else:
+                await self._send_json(writer, HTTPStatus.OK, answer, keep_alive=False)
 
     async def _while_signed_in(self, headers: dict[str, str], stream) -> None:
         async def watch() -> None:
@@ -600,4 +627,5 @@ async def start_web_server(hub: Hub, port: int, *, static_dir: Path | None = Non
     handler = WebServer(hub, static_dir=static_dir)
     where = {"host": "127.0.0.1", "port": port} if listening is None else {"sock": socket.socket(fileno=listening)}
     server = await asyncio.start_server(handler.handle_client, **where)
+    hub.mcp_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}{MCP}"
     return RunningWebServer(server, handler)

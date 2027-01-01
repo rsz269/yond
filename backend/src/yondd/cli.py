@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import segno
 
-from . import claude, handover, tls
+from . import claude, handover, machines, tls
 from .agents import Profile, agy, claude_code
 from .hub import Hub, spawn
 from .sandbox import ConfigError, Sandbox
@@ -64,6 +64,8 @@ def prepare(args) -> tuple[Sandbox | None, list[Profile]]:
     if not args.no_sandbox:
         sandbox = Sandbox.load(config_file(), home())
         sandbox.check()
+        if sandbox.machines:
+            machines.Config.parse(dict(sandbox.machines))
     profiles = [agy(shlex.split(args.agent))]
     if sandbox and sandbox.claude:
         claude.find_program()  # or it would only show when somebody wants to use it
@@ -185,6 +187,13 @@ def web_link(args) -> None:
     print(f"http://127.0.0.1:{port}/#code={store.create_pairing_code()}\n\nOpen this in a browser on this computer. It works once, within 5 minutes.")
 
 
+def show_machines(args) -> None:
+    given = Sandbox.load(config_file(), home()).machines
+    if not given:
+        raise ConfigError(f"There is no [machines] in {config_file()}; see backend/README.md")
+    machines.show(machines.Config.parse(dict(given)), args.delete)
+
+
 def devices(args) -> None:
     for device in open_store().devices():
         print(f"{device['id']}  {device['name']}  paired {device['created_at']}, last connected {device['last_seen'] or 'never'}")
@@ -222,6 +231,10 @@ def main() -> None:
 
     command = commands.add_parser("web", help="create a link that signs a browser on this computer in to the web client")
     command.set_defaults(run=web_link)
+
+    command = commands.add_parser("machines", help="list the cloud machines that the agents have started")
+    command.add_argument("--delete", action="store_true", help="delete them all")
+    command.set_defaults(run=show_machines)
 
     command = commands.add_parser("devices", help="list paired devices, and browsers")
     command.set_defaults(run=devices)

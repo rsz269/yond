@@ -21,13 +21,13 @@ BACKEND = Path(__file__).parents[1]
 class Yondd:
     """The real program."""
 
-    def __init__(self, path, sandbox):
+    def __init__(self, path, sandbox, more=""):
         self.path, self.state = path, path / "prj/agent.json"
         (path / "prj").mkdir()
         (path / "config/yondd").mkdir(parents=True)
         self.config = path / "config/yondd/config.toml"
         if sandbox:
-            self.config.write_text(f'root = "{path}/prj"\nread_only = ["{BACKEND}/tests"]\n')
+            self.config.write_text(f'root = "{path}/prj"\nread_only = ["{BACKEND}/tests"]\n{more}')
         self.env = os.environ | {
             "HOME": str(path), "YOND_HOME": str(path / "data"), "XDG_CONFIG_HOME": str(path / "config"), "PYTHONPATH": str(BACKEND / "src"),
         }  # fmt: skip

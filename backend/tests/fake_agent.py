@@ -158,7 +158,7 @@ for line in sys.stdin:
         send(id=id, result={"sessions": [s for s in found if params.get("cwd") in (None, s["cwd"])]})
     elif method == "session/new":
         session = ("c" if CLAUDE else "s") + f"{len(state['sessions']) + 1}"
-        state["sessions"][session] = {"cwd": params["cwd"], "title": None, "history": []}
+        state["sessions"][session] = {"cwd": params["cwd"], "title": None, "history": [], "servers": params.get("mcpServers")}
         save()
         loaded.add(session)
         send(id=id, result={"sessionId": session, "modes": {"currentModeId": "default", "availableModes": []}, "configOptions": options(session)})
@@ -185,6 +185,8 @@ for line in sys.stdin:
             send(id=id, error={"code": -32002, "message": f"Session not found: {session}"})
     elif method in ("session/load", "session/resume"):
         loaded.add(session)
+        state["sessions"][session]["servers"] = params.get("mcpServers")
+        save()
         if method == "session/load":
             for kind, text in state["sessions"][session]["history"]:
                 update(session, sessionUpdate=kind, content={"type": "text", "text": text})

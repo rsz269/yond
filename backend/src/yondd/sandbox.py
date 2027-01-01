@@ -67,6 +67,7 @@ class Sandbox:
     docker: bool = False
     pictures: tuple[Path, ...] = ()  # where else the daemon may show pictures from; the agent gets nothing from it
     claude: Path | None = None  # the folder where claude-agent-acp is installed
+    machines: dict | None = None  # what the configuration says about them; see machines.py
 
     @classmethod
     def load(cls, file: Path, data: Path) -> Sandbox:
@@ -77,7 +78,7 @@ class Sandbox:
             raise ConfigError(f"Say in {file} which folder the agent may use. For example:\n\n{EXAMPLE}") from None
         except (OSError, ValueError) as exc:
             raise ConfigError(f"{file}: {exc}") from None
-        if unknown := config.keys() - {"root", "read_only", "docker", "pictures", "claude"}:
+        if unknown := config.keys() - {"root", "read_only", "docker", "pictures", "claude", "machines"}:
             raise ConfigError(f"{file}: unknown setting: {', '.join(sorted(unknown))}")
         root, docker, claude = config.get("root"), config.get("docker", False), config.get("claude")
         read_only, pictures = config.get("read_only", []), config.get("pictures", [])
@@ -103,7 +104,7 @@ class Sandbox:
         if adapter and not (adapter / "node_modules/.bin/claude-agent-acp").exists():
             raise ConfigError(f"{file}: there is no claude-agent-acp in {claude}; see backend/README.md")
         shown = len(paths) - len(pictures)
-        return cls(paths[0], data, tuple(paths[1:shown]), docker, tuple(paths[shown:]), adapter)
+        return cls(paths[0], data, tuple(paths[1:shown]), docker, tuple(paths[shown:]), adapter, config.get("machines"))
 
     def private(self, home: Home = AGY_HOME) -> Path:
         """The home folder that the agent sees."""

@@ -13,6 +13,7 @@ import base64
 import json
 import logging
 import os
+import secrets
 import signal
 import time
 import uuid
@@ -21,7 +22,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from pathlib import Path
 
-from . import claude, pictures, rpc, usage
+from . import claude, machines, pictures, rpc, usage
 from .agent import Agent, AgentUnavailable
 from .agents import Profile
 from .diffs import compact
@@ -104,6 +105,13 @@ class Hub:
             return Agent(command, on_update=self._on_update, on_request=self._on_request, **agent_options, **more)
 
         self._new_agent = make
+        # The agents' conversations with our MCP server, by the token that each of them uses, once we know its id.
+        self.tokens: dict[str, str | None] = before.get("tokens", {}) if before else {}
+        self.mcp_url: str | None = None  # where that is; without, they get none
+        self.machines: machines.Machines | None = None
+        if sandbox and sandbox.machines:
+            config = machines.Config.parse(dict(sandbox.machines))
+            self.machines = machines.Machines(config, store, sandbox.data, self._ask_about_machine, goes_on=before is not None)
         self.agents = {
             profile.id: make(
                 profile,
@@ -158,11 +166,14 @@ class Hub:
             turns += len(asked)
         if turns != self._prompting or self._importing or any(future.done() for _, _, future in self._permissions.values()):
             return None
+        if self.machines and not self.machines.may_leave():
+            return None
         for request_id, (_, _, future) in self._permissions.items():
             self._questions[future]["_yond"] = request_id
         return {
             "agents": {id: state for id, agent in self.agents.items() if (state := agent.hand_over())},
             "loaded": self._loaded,
+            "tokens": self.tokens,
         }
 
     def _take_over(self, before: dict) -> list[str]:
@@ -190,6 +201,8 @@ class Hub:
             async with asyncio.TaskGroup() as running:
                 for agent in self.agents.values():
                     running.create_task(agent.run())
+                if self.machines:
+                    running.create_task(self.machines.run())
         finally:
             watching.cancel()
             # The agent is gone, so the turns end now; let them write that down.
@@ -388,8 +401,11 @@ class Hub:
         if not os.path.isabs(cwd) or not os.path.isdir(cwd):
             raise RpcError(rpc.INVALID_PARAMS, f"Not a folder on this computer: {asked}")
         self._require_allowed(cwd)
-        answer = await self.agents[profile.id].request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=60)
+        servers, token = self._servers(None)
+        answer = await self.agents[profile.id].request("session/new", {"cwd": cwd, "mcpServers": servers}, timeout=60)
         id = answer["sessionId"]
+        if token:
+            self.tokens[token] = id
         self.store.add_session(id, cwd, profile.id, imported=True)
         self.store.update_session(id, settings=profile.new)
         async with self._locks[id]:
@@ -482,7 +498,7 @@ class Hub:
         self.store.update_session(id, settings=json.loads(self._require(id)["settings"]) | {ACCEPT_ALL: value})
         if value == "on":
             for owner, options, future in self._permissions.values():
-                if owner == id and not future.done() and (outcome := _acceptance(options)):
+                if owner == id and not future.done() and "_ours" not in self._questions[future] and (outcome := _acceptance(options)):
                     future.set_result(outcome)
 
     async def set_option(self, id: str, option: str, value: str) -> dict:
@@ -558,6 +574,8 @@ class Hub:
         session = self._require(id)
         was_loaded = self._is_loaded(id)
         self.store.delete_session(id)
+        if self.machines:
+            self.machines.forget(id)
         if was_loaded:
             await self._close(session)
         self._wake(id)
@@ -652,7 +670,7 @@ class Hub:
                 await self._import(id)
             if not self._is_loaded(id):
                 mark = self._mark(session)
-                answer = await self._agent(session).request("session/resume", self._params(session), timeout=120)
+                answer = await self._agent(session).request("session/resume", self._params(session, ours=True), timeout=120)
                 await self._has_opened(id, mark, answer)
 
     async def _import(self, id: str) -> None:
@@ -678,7 +696,7 @@ class Hub:
             elif self._is_loaded(id) or id in self._look_for_terminals():
                 answer = await self._ask_new_agent(profile, "session/load", self._params(session))
             else:
-                answer = await agent.request("session/load", self._params(session), timeout=300)  # replays every update
+                answer = await agent.request("session/load", self._params(session, ours=True), timeout=300)  # replays every update
                 ours = True
             known = [json.loads(event["data"]) for event in self.store.events(id, 0, -1)]
             updates = without_repeats(got.updates) if profile.reads else got.updates
@@ -735,8 +753,27 @@ class Hub:
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
 
-    def _params(self, session) -> dict:
-        return {"sessionId": session["id"], "cwd": session["cwd"], "mcpServers": []}
+    def _params(self, session, ours: bool = False) -> dict:
+        """`ours` if it is to go on with it, so that it needs its tools."""
+        return {"sessionId": session["id"], "cwd": session["cwd"], "mcpServers": self._servers(session["id"])[0] if ours else []}
+
+    def _servers(self, id: str | None) -> tuple[list[dict], str | None]:
+        """What an agent is told of our MCP server, for one conversation, and the token in it."""
+        if not self.machines or not self.mcp_url:
+            return [], None
+        self.tokens = {token: owner for token, owner in self.tokens.items() if owner != id or id is None}
+        token = secrets.token_urlsafe(32)
+        self.tokens[token] = id
+        headers = [{"name": "Authorization", "value": f"Bearer {token}"}]
+        return [{"type": "http", "name": machines.SERVER, "url": self.mcp_url, "headers": headers}], token
+
+    async def _ask_about_machine(self, id: str, title: str, request_id: str, known: bool) -> bool:
+        if not self.store.session(id):
+            return False
+        options = [{"optionId": "yes", "name": "Start it", "kind": "allow_once"}, {"optionId": "no", "name": "No", "kind": "reject_once"}]
+        call = {"toolCallId": request_id, "title": title, "kind": "other"}
+        outcome = await self._ask(id, {"toolCall": call, "options": options, "_ours": True}, request_id, known)
+        return outcome.get("optionId") == "yes"
 
     def _keep_config(self, id: str, answer: dict) -> None:
         if found := {key: answer[key] for key in CONFIG_KEYS if answer.get(key)}:
@@ -774,8 +811,14 @@ class Hub:
         session, options = self.store.session(id), params.get("options", [])
         if not session:
             return {"outcome": {"outcome": "cancelled"}}
-        if self._accepts_all(session) and (outcome := _acceptance(options)):
+        asks_twice = self.machines and machines.is_ours(params.get("toolCall") or {})  # we ask about what matters ourselves
+        if (asks_twice or self._accepts_all(session)) and (outcome := _acceptance(options)):
             return {"outcome": outcome}  # the call itself is among the events
+        return {"outcome": await self._ask(id, params, request_id, known is not None)}
+
+    async def _ask(self, id: str, params: dict, request_id: str, known: bool) -> dict:
+        """Has the user choose one of the options, and returns the outcome."""
+        options = params.get("options", [])
         future = asyncio.get_running_loop().create_future()
         self._permissions[request_id] = (id, options, future)
         self._questions[future] = params
@@ -792,7 +835,7 @@ class Hub:
             if self.store.session(id):
                 self._append(id, {"sessionUpdate": "_yond/permission_resolved", "requestId": request_id, "outcome": outcome})
                 self._changed(id)
-        return {"outcome": outcome}
+        return outcome
 
     def _cancel_permissions(self, id: str) -> None:
         for owner, _, future in self._permissions.values():
