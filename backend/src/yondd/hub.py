@@ -13,10 +13,11 @@ import base64
 import json
 import logging
 import os
+import signal
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 
 from . import claude, pictures, rpc, usage
@@ -63,9 +64,13 @@ class Hub:
         *,
         sandbox: Sandbox | None = None,
         idle_after: float = IDLE,
+        before: dict | None = None,
         **agent_options,
     ):
-        """The first of the agents is the one that clients get if they do not say which."""
+        """
+        The first of the agents is the one that clients get if they do not say which. `before` is what `hand_over` of
+        the hub before us has returned, if it was in this process.
+        """
         self.store = store
         self.sandbox = sandbox
         self.profiles = {profile.id: profile for profile in profiles}
@@ -95,6 +100,8 @@ class Hub:
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._new_events: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
+        self._questions: dict[asyncio.Future, dict] = {}  # these, as the agents have put them
+        self._prompting = 0  # how many prompts are under way
         self._tasks: set[asyncio.Task] = set()
         self._terminals: set[str] = set()  # the sessions open in one
         # The quota is asked for in a session of its own, which nobody gets to see.
@@ -107,12 +114,53 @@ class Hub:
         self._claude_limits: list[dict] = json.loads(store.get_meta("claude_limits") or "[]")
         self._decoders = asyncio.Semaphore(2)  # large pictures take much memory
         self._compact_stored()
+        going_on = self._take_over(before) if before else []
         # Turns that were running when the daemon last stopped.
         for session in store.sessions():
-            if session["open_turns"]:
+            if session["open_turns"] and session["id"] in going_on:
+                store.update_session(session["id"], open_turns=going_on.count(session["id"]))
+            elif session["open_turns"]:
                 store.append(session["id"], {"sessionUpdate": "_yond/turn_ended", "stopReason": "interrupted"})
                 store.update_session(session["id"], open_turns=0)
                 self._keep_mark(session["id"])
+
+    def hand_over(self) -> dict | None:
+        """
+        What the hub after us needs so that the agents and their turns just go on. None if that is not possible right
+        now: then something else than turns is going on, which does not take long.
+        """
+        turns = 0
+        for agent in self.agents.values():
+            if (asked := agent.busy_with()) is None or any(method != "session/prompt" or params["sessionId"] == self._usage_session for method, params in asked):
+                return None
+            turns += len(asked)
+        if turns != self._prompting or self._importing or any(future.done() for _, _, future in self._permissions.values()):
+            return None
+        for request_id, (_, _, future) in self._permissions.items():
+            self._questions[future]["_yond"] = request_id
+        return {
+            "agents": {id: state for id, agent in self.agents.items() if (state := agent.hand_over())},
+            "loaded": self._loaded,
+        }
+
+    def _take_over(self, before: dict) -> list[str]:
+        """Returns the session of each turn that goes on."""
+        self._loaded = {id: (generation, mark) for id, (generation, mark) in before["loaded"].items()}
+        going_on = []
+        for id, state in before["agents"].items():
+            if id not in self.agents:
+                log.warning("stopping %s, which is no longer set up", id)
+                os.killpg(state["pid"], signal.SIGKILL)
+                continue
+            for _, params, answer in self.agents[id].adopt(state):
+                going_on.append(params["sessionId"])
+                self._prompting += 1
+                self._keep(asyncio.create_task(self._finish(params["sessionId"], answer)))
+        return going_on
+
+    @property
+    def is_working(self) -> bool:
+        return self._prompting > 0
 
     async def run(self) -> None:
         watching = asyncio.create_task(self._watch_terminals())
@@ -322,19 +370,29 @@ class Hub:
         return await asyncio.shield(task)
 
     async def _prompt(self, id: str, prompt: list[dict], message_id: str | None) -> dict:
-        self._require(id)
-        if message_id and self.store.has_message(id, message_id):
-            return {}
-        await self._load(id)
-        if message_id and self.store.has_message(id, message_id):  # sent twice at once
-            return {}
-        message_id = message_id or str(uuid.uuid4())
-        for block in prompt:  # the agent does not echo these
-            self._append(id, {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block})
-        self._count_turn(id, +1)
+        self._prompting += 1
+        try:
+            self._require(id)
+            if message_id and self.store.has_message(id, message_id):
+                return {}
+            await self._load(id)
+            if message_id and self.store.has_message(id, message_id):  # sent twice at once
+                return {}
+            message_id = message_id or str(uuid.uuid4())
+            for block in prompt:  # the agent does not echo these
+                self._append(id, {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block})
+            self._count_turn(id, +1)
+            self._prompting += 1  # which `_finish` takes back
+            asked = self._agent(self._require(id)).request("session/prompt", {"sessionId": id, "prompt": prompt})
+        finally:
+            self._prompting -= 1
+        return await self._finish(id, asked)
+
+    async def _finish(self, id: str, asked: Awaitable[dict]) -> dict:
+        """Waits for the end of a turn, and writes it down."""
         ended: dict = {"stopReason": "interrupted"}
         try:
-            answer = await self._agent(self._require(id)).request("session/prompt", {"sessionId": id, "prompt": prompt})
+            answer = await asked
             ended = {"stopReason": answer.get("stopReason")}
             return answer
         except RpcError as exc:
@@ -344,6 +402,7 @@ class Hub:
             ended = {"stopReason": "interrupted" if isinstance(exc, AgentUnavailable) else "error", "error": exc.to_json()}
             return ended
         finally:
+            self._prompting -= 1
             self._usage_until = 0.0
             if self.store.session(id):
                 self._append(id, {"sessionUpdate": "_yond/turn_ended", **ended})
@@ -632,7 +691,8 @@ class Hub:
     async def _on_request(self, method: str, params: dict) -> dict:
         if method != "session/request_permission":
             raise RpcError(rpc.METHOD_NOT_FOUND, f"Not supported: {method}")
-        id, request_id = params["sessionId"], str(uuid.uuid4())
+        known = params.pop("_yond", None)  # asked before already, from the hub before us
+        id, request_id = params["sessionId"], known or str(uuid.uuid4())
         session, options = self.store.session(id), params.get("options", [])
         if not session:
             return {"outcome": {"outcome": "cancelled"}}
@@ -640,15 +700,17 @@ class Hub:
             return {"outcome": outcome}  # the call itself is among the events
         future = asyncio.get_running_loop().create_future()
         self._permissions[request_id] = (id, options, future)
-        self._append(
-            id, {"sessionUpdate": "_yond/permission_requested", "requestId": request_id, "toolCall": params.get("toolCall"), "options": options}
-        )
+        self._questions[future] = params
+        if not known:
+            self._append(
+                id, {"sessionUpdate": "_yond/permission_requested", "requestId": request_id, "toolCall": params.get("toolCall"), "options": options}
+            )
         self._changed(id)
         outcome = {"outcome": "cancelled"}
         try:
             outcome = await future  # for as long as it takes; cancelled if the agent dies
         finally:
-            del self._permissions[request_id]
+            del self._permissions[request_id], self._questions[future]
             if self.store.session(id):
                 self._append(id, {"sessionUpdate": "_yond/permission_resolved", "requestId": request_id, "outcome": outcome})
                 self._changed(id)

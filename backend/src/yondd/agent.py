@@ -1,6 +1,7 @@
 """Runs an agent, such as `agy acp`, restarts it when it dies or hangs, and speaks ACP with it."""
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -19,12 +20,46 @@ INITIALIZE = {
     "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
     "clientInfo": {"name": "yondd", "version": "0.1.0"},
 }
+PING = ("session/list", {"cwd": "/nonexistent"})  # the cheapest question there is: which sessions are in a folder that is not
 MAX_LINE = 256 * 1024 * 1024  # one JSON message; tool output can be big
 
 
 class AgentUnavailable(RpcError):
     def __init__(self, message: str):
         super().__init__(rpc.AGENT_UNAVAILABLE, message)
+
+
+class _Adopted:
+    """A process that the yondd before us has started, in place of asyncio's."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.returncode: int | None = None
+        self._exited = asyncio.Event()
+
+    @classmethod
+    async def take(cls, pid: int, pipes: list[int], unread: bytes) -> _Adopted:
+        self, loop = cls(pid), asyncio.get_running_loop()
+        transport, protocol = await loop.connect_write_pipe(asyncio.streams.FlowControlMixin, open(pipes[0], "wb", 0))
+        self.stdin = asyncio.StreamWriter(transport, protocol, None, loop)
+        self.stdout, self.stderr = asyncio.StreamReader(MAX_LINE), asyncio.StreamReader()
+        self.stdout.feed_data(unread)
+        for reader, pipe in ((self.stdout, pipes[1]), (self.stderr, pipes[2])):
+            await loop.connect_read_pipe(lambda reader=reader: asyncio.StreamReaderProtocol(reader), open(pipe, "rb", 0))
+        handle = os.pidfd_open(pid)
+
+        def exited() -> None:
+            loop.remove_reader(handle)
+            os.close(handle)
+            self.returncode = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+            self._exited.set()
+
+        loop.add_reader(handle, exited)
+        return self
+
+    async def wait(self) -> int | None:
+        await self._exited.wait()
+        return self.returncode
 
 
 class Agent:
@@ -58,8 +93,14 @@ class Agent:
         self.info: dict = {}  # the agent's answer to `initialize`
         self.generation = 0  # counts starts; sessions loaded in an earlier one are gone
         self._ready = asyncio.Event()
-        self._process: asyncio.subprocess.Process | None = None
+        self._process: asyncio.subprocess.Process | _Adopted | None = None
+        self._pipes: list[int] = []
+        self._command: list[str] = []  # that it was started with
+        self._adopted: dict | None = None  # what we know of one that runs already
+        self._outdated = False  # whether it was started in another way than it would be now
         self._pending: dict[int, asyncio.Future] = {}
+        self._sent: dict[int, tuple[str, dict]] = {}  # what these ask for
+        self._asked: dict[int, dict] = {}  # its own requests that we have not answered
         self._next_id = 0
         self._tasks: set[asyncio.Task] = set()
         self._restarting = False
@@ -125,13 +166,65 @@ class Agent:
             self._users -= 1
             self._last_used = time.monotonic()
 
-    async def notify(self, method: str, params: dict) -> None:
-        if self.ready:
-            await self._send(rpc.notification(method, params))
+    def busy_with(self) -> list[tuple[str, dict]] | None:
+        """What it has been asked and not answered yet. None if it is not in a state to be handed over right now."""
+        if not self._process or self._process.returncode is not None:
+            return [] if not self._users else None
+        assert self._process.stdin
+        settled = self.ready and not self._restarting and not self._process.stdin.transport.get_write_buffer_size()
+        if not settled or any(future.done() for future in self._pending.values()):
+            return None
+        pings = [sent for sent in self._sent.values() if sent == PING]
+        return [sent for sent in self._sent.values() if sent != PING] if self._users == len(self._sent) - len(pings) else None
 
-    async def _run_once(self) -> None:
+    def hand_over(self) -> dict | None:
+        """All that another yondd needs to go on with it. Only if `busy_with` has just said that this is possible."""
+        if not self._process or self._process.returncode is not None:
+            return None
+        assert self._process.stdout
+        return {
+            "pid": self._process.pid,
+            "pipes": self._pipes,
+            "unread": base64.b64encode(bytes(self._process.stdout._buffer)).decode(),  # the rest is still in the pipe
+            "command": self._command,
+            "info": self.info,
+            "generation": self.generation,
+            "next_id": self._next_id,
+            "sent": [[id, method, {"sessionId": params.get("sessionId")}] for id, (method, params) in self._sent.items() if (method, params) != PING],
+            "asked": list(self._asked.values()),
+        }
+
+    def adopt(self, state: dict) -> list[tuple[str, dict, Awaitable[dict]]]:
+        """To go on with one that was handed over, once `run` is called. Returns what it was asked, with the answers."""
+        self._adopted = state
+        self.info, self.generation, self._next_id = state["info"], state["generation"], state["next_id"]
+        self._wanted.set()
+        answers = []
+        for id, method, params in state["sent"]:
+            self._pending[id] = asyncio.get_running_loop().create_future()
+            self._sent[id] = (method, params)
+            self._users += 1
+            answers.append((method, params, self._answer_to(id)))
+        return answers
+
+    async def _answer_to(self, id: int) -> dict:
+        try:
+            return await self._pending[id]
+        finally:
+            self._pending.pop(id, None)
+            self._sent.pop(id, None)
+            self._users -= 1
+            self._last_used = time.monotonic()
+
+    async def _start(self) -> asyncio.subprocess.Process | _Adopted:
         command = self.command() if callable(self.command) else self.command
-        self._process = process = await asyncio.create_subprocess_exec(
+        if state := self._adopted:
+            self._adopted = None
+            self._command, self._pipes = state["command"], state["pipes"]
+            self._outdated = command != self._command
+            log.info("going on with the running agent, pid %d", state["pid"])
+            return await _Adopted.take(state["pid"], self._pipes, base64.b64decode(state["unread"]))
+        process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -140,9 +233,22 @@ class Agent:
             preexec_fn=self.before_exec,
             start_new_session=True,  # so that its children can be stopped with it
         )
+        self._command, self._outdated = command, False
+        self._pipes = [process._transport.get_pipe_transport(i).get_extra_info("pipe").fileno() for i in range(3)]
         log.info("agent started, pid %d", process.pid)
+        return process
+
+    async def notify(self, method: str, params: dict) -> None:
+        if self.ready:
+            await self._send(rpc.notification(method, params))
+
+    async def _run_once(self) -> None:
+        adopted = self._adopted
+        self._process = process = await self._start()
+        for message in adopted["asked"] if adopted else []:
+            self._take_request(message)
         reader = asyncio.create_task(self._read(process))
-        others = [asyncio.create_task(self._log_stderr(process)), asyncio.create_task(self._supervise())]
+        others = [asyncio.create_task(self._log_stderr(process)), asyncio.create_task(self._supervise(known=adopted is not None))]
         try:
             # Ends when the agent closes its output (it exited) or the supervisor gives up on it.
             await asyncio.wait([reader, others[1]], return_when=asyncio.FIRST_COMPLETED)
@@ -163,23 +269,28 @@ class Agent:
             await self._stop(process)
             log.info("agent exited with code %s", process.returncode)
 
-    async def _supervise(self) -> None:
-        self.info = await self._request("initialize", INITIALIZE, self.ready_timeout)
-        self.generation += 1
+    async def _supervise(self, known: bool) -> None:
+        if not known:
+            self.info = await self._request("initialize", INITIALIZE, self.ready_timeout)
+            self.generation += 1
         self._ready.set()
         self.on_state()
         missed = 0
         self._last_used = time.monotonic()
         while missed < 2:
-            await asyncio.sleep(self.ping_interval)
+            await self._pause()
+            if self._outdated and not self._users:
+                log.info("restarting the agent, since it is to run in another way")
+                self._restarting = True
+                self._ready.clear()
+                return
             if self.idle_after is not None and not self._users and time.monotonic() - self._last_used > self.idle_after:
                 log.info("stopping the agent, since nobody uses it")
                 self._wanted.clear()
                 self._ready.clear()
                 return
             try:
-                # The cheapest question there is: which sessions exist in a folder that does not.
-                await self._request("session/list", {"cwd": "/nonexistent"}, self.ping_timeout)
+                await self._request(*PING, self.ping_timeout)
                 missed = 0
             except TimeoutError:
                 missed += 1
@@ -189,6 +300,12 @@ class Agent:
             except RpcError:
                 missed = 0  # an error is an answer
         raise AgentUnavailable("the agent hangs")
+
+    async def _pause(self) -> None:
+        """Until the next ping, or until an outdated one can be restarted."""
+        until = time.monotonic() + self.ping_interval
+        while (left := until - time.monotonic()) > 0 and not (self._outdated and not self._users):
+            await asyncio.sleep(min(left, 1) if self._outdated else left)
 
     async def _stop(self, process: asyncio.subprocess.Process) -> None:
         if process.stdin:
@@ -207,11 +324,13 @@ class Agent:
         self._next_id += 1
         id = self._next_id
         future = self._pending[id] = asyncio.get_running_loop().create_future()
+        self._sent[id] = (method, params)
         try:
             await self._send(rpc.request(id, method, params))
             return await asyncio.wait_for(future, timeout)
         finally:
             self._pending.pop(id, None)
+            self._sent.pop(id, None)
 
     async def _send(self, message: dict) -> None:
         assert self._process and self._process.stdin
@@ -237,9 +356,7 @@ class Agent:
                     else:
                         future.set_result(message.get("result") or {})
             elif "id" in message:
-                task = asyncio.create_task(self._answer(message))
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+                self._take_request(message)
             elif message["method"] == "session/update":
                 params = message["params"]
                 self._last_used = time.monotonic()
@@ -249,6 +366,13 @@ class Agent:
                     log.exception("could not handle an update")
             else:
                 self.on_notice(message["method"], message.get("params") or {})
+
+    def _take_request(self, message: dict) -> None:
+        self._asked[message["id"]] = message
+        task = asyncio.create_task(self._answer(message))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _: self._asked.pop(message["id"], None))
 
     async def _answer(self, message: dict) -> None:
         try:

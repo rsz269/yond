@@ -85,6 +85,10 @@ def turn(id, session, said):
         os._exit(1)
     elif text == "fail":
         return send(id=id, error={"code": -32000, "message": "quota exceeded"})
+    elif text == "count":
+        for i in range(3000):
+            say(session, f"{i}" + " " * 500, record=False)
+            time.sleep(0.001)
     elif text == "sign in":
         return send(id=id, error={"code": -32000, "message": "Authentication required"})
     elif text == "wait":

@@ -30,15 +30,19 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
         is Row.User -> R.layout.row_user
         is Row.Pictures -> R.layout.row_pictures
         is Row.Note -> R.layout.row_text
-        is Row.Said -> if (row.block is Block.Code || row.block is Block.Table) R.layout.row_code else R.layout.row_text
+        is Row.Said -> when (row.block) {
+            is Block.Code -> R.layout.row_code
+            is Block.Table -> R.layout.row_table
+            else -> R.layout.row_text
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val view = LayoutInflater.from(parent.context).inflate(viewType, parent, false)
         if (viewType == R.layout.row_pictures) return PicturesHolder(view)
-        val holder = Holder(view)
+        val holder = if (viewType == R.layout.row_table) TableHolder(view) else Holder(view)
         fun row() = holder.bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let(chat.rows::getOrNull)
-        val views = listOfNotNull(holder.itemView, holder.text, holder.lines).distinct()
+        val views = if (holder is Holder) listOfNotNull(view, holder.text, holder.lines).distinct() else listOf((holder as TableHolder).table)
         for (view in views) {
             view.setOnLongClickListener { row()?.let { copy(view, it) } != null }
             if (viewType == R.layout.row_call) view.setOnClickListener { (row() as? Row.Call)?.let(chat::toggle) }
@@ -48,7 +52,11 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val row = chat.rows[position]
-        if (holder is PicturesHolder) holder.bind(chat.id, row as Row.Pictures) else (holder as Holder).bind(row, chat.rows.getOrNull(position - 1))
+        when (holder) {
+            is PicturesHolder -> holder.bind(chat.id, row as Row.Pictures)
+            is TableHolder -> holder.bind(row as Row.Said)
+            else -> (holder as Holder).bind(row, chat.rows.getOrNull(position - 1))
+        }
     }
 
     private fun copy(view: View, row: Row) {
@@ -79,13 +87,23 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
         }
     }
 
+    private class TableHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val table: TableView = view.findViewById(R.id.table)
+
+        fun bind(row: Row.Said) {
+            itemView.scrollTo(0, 0)
+            val block = row.block as Block.Table
+            itemView.place(block.place.quotes * 12 + block.place.indent * 7, 8)
+            table.show(block, itemView.context.getColor(if (row.thought || block.place.quotes > 0) R.color.dim else R.color.text))
+        }
+    }
+
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
         val text: TextView = view.findViewById(R.id.text)
         val lines: TextView? = view.findViewById(R.id.lines)
         private val result: TextView? = view.findViewById(R.id.result)
         private val more: TextView? = view.findViewById(R.id.more)
         private val context = view.context
-        private val density = context.resources.displayMetrics.density
 
         private val regular = context.resources.getFont(R.font.sans)
         private val bold = Typeface.create(regular, Typeface.BOLD)
@@ -144,7 +162,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
                     text.text = "———"
                 }
                 is Block.Code -> text.text = block.code
-                is Block.Table -> text.text = table(block)
+                is Block.Table -> Unit // they have another holder
             }
             // Only then, since it takes touches from the list.
             if (itemView === text) text.movementMethod = if (hasLinks(text.text)) LinkMovementMethod.getInstance() else null
@@ -158,12 +176,15 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
             text.ellipsize = if (lines == 1) TextUtils.TruncateAt.END else null
         }
 
-        private fun place(indent: Int, above: Int) =
-            itemView.updatePaddingRelative(start = ((20 + minOf(indent, 120)) * density).toInt(), top = (above * density).toInt())
+        private fun place(indent: Int, above: Int) = itemView.place(indent, above)
     }
 
     companion object {
         private val BREAK = Regex("\\s*\n\\s*")
+
+        private fun View.place(indent: Int, above: Int) = resources.displayMetrics.density.let {
+            updatePaddingRelative(start = ((20 + minOf(indent, 120)) * it).toInt(), top = (above * it).toInt())
+        }
 
         /** As much as could fit in a line. */
         private fun oneLine(text: String) = text.take(300).replace(BREAK, " ")
@@ -176,7 +197,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
             is Block.Rule -> "---"
         }
 
-        /** In a font in which all characters are as wide. */
+        /** For where all characters are as wide. */
         fun table(table: Block.Table): String {
             val widths = table.alignments.indices.map { column -> table.rows.maxOf { it[column].text.length } }
             val rows = table.rows.map { row ->

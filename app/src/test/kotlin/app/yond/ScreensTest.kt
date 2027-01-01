@@ -13,6 +13,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -25,6 +26,7 @@ import app.yond.ui.ConversationActivity
 import app.yond.ui.PairActivity
 import app.yond.ui.PictureActivity
 import app.yond.ui.SessionsActivity
+import app.yond.ui.TableView
 import app.yond.ui.Thumbnail
 import app.yond.ui.ZoomView
 import app.yond.ui.decodePicture
@@ -439,6 +441,32 @@ class ScreensTest {
         picture(sessions, "unpaired-night")
     }
 
+    @Test fun tables() {
+        daemon.start()
+        pairByLink()
+        val conversation = start(ConversationActivity::class.java, ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path))
+        type(conversation, TABLES)
+        fun tables() = views(conversation.window.decorView).filterIsInstance<TableView>().filter { it.height > 0 }
+        until("the tables") { tables().size == 2 && conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
+        val (wraps, scrolls) = tables().map { it.width to (it.parent as View).run { width - paddingLeft - paddingRight } }
+        assertTrue("$wraps", wraps.first <= wraps.second)
+        assertTrue("$scrolls", scrolls.first > scrolls.second)
+        picture(conversation, "tables")
+        // A cell's link can be tapped.
+        val table = tables()[1]
+        val y = table.height - 30f
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) table.dispatchTouchEvent(MotionEvent.obtain(0, 0, action, 20f, y, 0))
+        until("the link") { shadowOf(conversation).nextStartedActivity?.data?.host == "example.org" }
+    }
+
+    @Test fun columns() {
+        fun fit(wanted: List<Int>, needed: List<Int>, available: Int) = TableView.fit(wanted, needed, limit = 60, available).toList()
+        assertEquals(listOf(50, 20), fit(listOf(50, 20), listOf(10, 10), 100))
+        assertEquals(listOf(80, 20), fit(listOf(500, 20), listOf(10, 10), 100)) // the narrow one keeps what it needs
+        assertEquals(listOf(40, 60), fit(listOf(300, 300), listOf(10, 60), 100))
+        assertTrue(fit(List(6) { 300 }, List(6) { 50 }, 100).all { it == 50 }) // has to scroll
+    }
+
     @Test fun icon() {
         val icon = RuntimeEnvironment.getApplication().getDrawable(R.mipmap.ic_launcher)!!
         val bitmap = Bitmap.createBitmap(432, 432, Bitmap.Config.ARGB_8888)
@@ -458,7 +486,7 @@ class ScreensTest {
         val intent = ConversationActivity.intent(RuntimeEnvironment.getApplication(), daemon.project.path)
         val conversation = start(ConversationActivity::class.java, intent)
         type(conversation, MARKDOWN)
-        shows(conversation, "────") // the table, in the answer
+        until("the table") { views(conversation.window.decorView).any { it is TableView && it.height > 0 } }
         until("the end") { conversation.findViewById<View>(R.id.stop).visibility == View.GONE }
         val list = conversation.findViewById<RecyclerView>(R.id.list)
         until("the end in view") { !list.canScrollVertically(1) }
@@ -470,6 +498,17 @@ class ScreensTest {
     }
 
     private companion object {
+        val TABLES = """look:
+
+| Phase | Wall-Clock Time | Share |
+|---|---:|---:|
+| Analysis, coding, `fast` builds, targeted repros & stdlib coverage (`13:19:17`–`14:10:21`) | ~51 min | **57%** |
+| Fast `nextest` pre-checks & fixing 9 regressions | ~17 min | **19%** |
+
+| File | Regions | Cover | Functions | Executed | Lines | Cover |
+|---|---:|---:|---:|---:|---:|---:|
+| `crates/taipan-cli/src/main.rs` | 139 (18 missed) | 87.05% | 3 (0 missed) | 100.00% | 74 (12 missed) | 83.78% |
+| [the lexer](https://example.org/lexer) | 743 (189 missed) | 74.56% | 38 (9 missed) | 76.32% | 495 (146 missed) | 70.51% |"""
         val MARKDOWN = """
 
 

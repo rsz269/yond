@@ -1,14 +1,21 @@
 # A systemd user service, which starts yondd when you log in. To install:
-#   uv tool install ./backend        # a copy, which the agent cannot change; again after each update
+#   uv tool install ./backend        # a copy, which the agent cannot change
 #   cp backend/yondd.service ~/.config/systemd/user/
 #   systemctl --user enable --now yondd
 #   loginctl enable-linger           # optional: starts it with the computer, and keeps it while you are logged out
+# To update, or to apply changes to its configuration, without disturbing agents that work:
+#   uv tool install --reinstall ./backend && systemctl --user reload yondd
 # What it says: journalctl --user -u yondd
 [Unit]
 Description=yond daemon
 
 [Service]
 ExecStart=%h/.local/bin/yondd run
+# The installed version takes the place of the running one, and goes on with its agents.
+ExecReload=/bin/kill -HUP $MAINPID
+# `restart` starts the agents anew, so that waits until they are done. Only yondd is told to stop, and it stops them.
+KillMode=mixed
+TimeoutStopSec=infinity
 # Where to find the agent. What it can use is in ~/.config/yondd/config.toml.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=always

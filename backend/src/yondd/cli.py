@@ -13,9 +13,9 @@ from urllib.parse import urlencode
 
 import segno
 
-from . import claude, tls
-from .agents import agy, claude_code
-from .hub import Hub
+from . import claude, handover, tls
+from .agents import Profile, agy, claude_code
+from .hub import Hub, spawn
 from .sandbox import ConfigError, Sandbox
 from .server import start_local_server, start_server
 from .store import Store
@@ -56,6 +56,26 @@ def pairing_link(address: str, port: int, code: str, fingerprint: str) -> str:
     return "yond://pair?" + urlencode({"host": f"{address}:{port}", "code": code, "fp": fingerprint}, safe=":")
 
 
+def prepare(args) -> tuple[Sandbox | None, list[Profile]]:
+    """Fails with a ConfigError if the agents could not run."""
+    sandbox = None
+    if not args.no_sandbox:
+        sandbox = Sandbox.load(config_file(), home())
+        sandbox.check()
+    profiles = [agy(shlex.split(args.agent))]
+    if sandbox and sandbox.claude:
+        claude.find_program()  # or it would only show when somebody wants to use it
+        profiles.append(claude_code(sandbox.claude))
+    return sandbox, profiles
+
+
+def check(args) -> None:
+    """For the yondd that runs, before it lets this one take its place."""
+    if config_file().exists():
+        prepare(argparse.Namespace(no_sandbox=False, agent="agy acp"))
+    print(handover.VERSION)
+
+
 async def serve(args) -> None:
     # A second daemon would think that the first one's turns were cut off.
     lock = open(home() / "yondd.lock", "w")  # noqa: SIM115, ASYNC230 - until we exit
@@ -63,29 +83,27 @@ async def serve(args) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit("yondd is running already.") from None
-    sandbox = None
-    if args.no_sandbox:
+    before = handover.received()
+    sandbox, profiles = prepare(args)
+    if not sandbox:
         log.warning("the agent runs without a sandbox, and can use all that you can")
     else:
-        sandbox = Sandbox.load(config_file(), home())
-        sandbox.clear_tmp()
-        sandbox.check()
+        if not before:
+            sandbox.clear_tmp()
         log.info("the agents may use %s", sandbox.root)
     store = open_store()
     context = tls.server_context(*tls.ensure_certificate(home()))
-    profiles = [agy(shlex.split(args.agent))]
-    if sandbox and sandbox.claude:
-        claude.find_program()  # or it would only show when somebody wants to use it
-        profiles.append(claude_code(sandbox.claude))
-    hub = Hub(store, profiles, sandbox=sandbox)
+    hub = Hub(store, profiles, sandbox=sandbox, before=before)
     server = await start_server(hub, args.host, args.port, context)
     local = await start_local_server(hub, home() / "yondd.sock")  # after the port, which a second daemon fails to get
     port = server.sockets[0].getsockname()[1]
     store.set_meta("port", str(port))
     log.info("listening on %s:%d; pair a phone with `yondd pair`", args.host, port)
     running = asyncio.create_task(hub.run())
-    for stop in (signal.SIGINT, signal.SIGTERM):
-        asyncio.get_running_loop().add_signal_handler(stop, running.cancel)
+    loop, tasks = asyncio.get_running_loop(), set()
+    loop.add_signal_handler(signal.SIGINT, running.cancel)
+    loop.add_signal_handler(signal.SIGTERM, lambda: spawn(tasks, stop_gently(hub, running)))
+    loop.add_signal_handler(signal.SIGHUP, lambda: spawn(tasks, replace(hub, running)) if not tasks else None)
     try:
         await running
     except asyncio.CancelledError:
@@ -102,6 +120,31 @@ def login(args) -> None:
         raise ConfigError(f"Say in {config_file()} where claude-agent-acp is: claude = FOLDER")
     given = claude.home()
     raise SystemExit(subprocess.run(sandbox.command([str(given.programs[0]), "auth", "login"], given)).returncode)
+
+
+async def stop_gently(hub: Hub, running: asyncio.Task) -> None:
+    if hub.is_working and await handover.is_restarting():
+        log.info("restarting once the agents are done; `systemctl --user reload yondd` would not have to wait")
+        while hub.is_working:
+            await asyncio.sleep(0.2)
+    running.cancel()
+
+
+async def replace(hub: Hub, running: asyncio.Task) -> None:
+    """Lets the installed yondd go on in our place."""
+    if (version := await handover.check()) is None:
+        return
+    if version != handover.VERSION:
+        log.info("the installed yondd cannot take over running agents; waiting until they are done")
+        while hub.is_working:
+            await asyncio.sleep(0.2)
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+        return
+    log.info("handing over to the installed yondd")
+    while (state := hub.hand_over()) is None:
+        await asyncio.sleep(0.02)
+    handover.replace(state)
 
 
 def pair(args) -> None:
@@ -138,6 +181,9 @@ def main() -> None:
     command.add_argument("--no-sandbox", action="store_true", help="let the agent use all that you can, whatever the configuration says")
     command.add_argument("--verbose", action="store_true")
     command.set_defaults(run=lambda args: asyncio.run(serve(args)))
+
+    command = commands.add_parser("check", help="see whether the configuration works, without starting anything")
+    command.set_defaults(run=check)
 
     command = commands.add_parser("login", help="sign in to Claude, for the one that yondd runs; those in your terminals have another login")
     command.set_defaults(run=login)

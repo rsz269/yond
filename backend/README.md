@@ -5,6 +5,8 @@ Code if it is [set up](#claude).
 
 It adds what ACP over stdio lacks for use from a phone:
 
+- **Updates do not disturb agents.** `systemctl --user reload yondd` puts the installed version in the place of the
+  running one, in the same process, and the agents go on with what they do. `restart` waits until they are done.
 - **The agent stays up.** It is restarted when it exits or stops answering; conversations continue in the
   new process. A turn that was cut off is marked as interrupted, not repeated.
 - **Turns do not need the phone.** They go on when it disconnects, and permission requests wait for it.
@@ -34,7 +36,7 @@ Then add to `config.toml`, with Node.js among `read_only` if it is in your home 
 
     claude = "~/.local/opt/claude-agent-acp"
 
-Restart `yondd`, and sign in once:
+Apply that with `systemctl --user reload yondd`, and sign in once:
 
     yondd login
 
