@@ -4,7 +4,7 @@ import { api, onSignedOut, signIn } from "./api.js";
 import { Conversation } from "./conversation.js";
 import { clean, renderBlock } from "./markdown.js";
 
-const OLD_MS = 7 * 24 * 60 * 60 * 1000;
+const OLD_MS = 48 * 60 * 60 * 1000; // as in the Android app
 const MAX_ATTACHED = 10;
 const MAX_SENT_PX = 2400;
 const ACCEPT_ALL_ID = "_yond/accept_all";
@@ -41,7 +41,7 @@ function folderPlace(f) {
 function isOld(s, nowMs) {
   const t = Date.parse(s.updatedAt || "");
   if (!Number.isFinite(t)) return false;
-  return nowMs - t > OLD_MS && !s._meta?.running && !(s._meta?.pendingPermissions > 0);
+  return nowMs - t > OLD_MS && !s._meta?.running && !(s._meta?.pendingPermissions > 0) && !s._meta?.terminal;
 }
 
 function relativeAge(iso) {
