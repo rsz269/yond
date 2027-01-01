@@ -39,7 +39,7 @@ fun Activity.connectionProblem(state: Client.State?, agent: String? = null): Str
     null, Client.State.Connecting -> getString(R.string.state_connecting, app.backend.server.value?.name.orEmpty())
     is Client.State.Connected -> state.banner.agents.firstOrNull().let { first ->
         if (state.banner.agentReady || (agent != null && first != null && agent != first.name && agent != first.id)) null
-        else getString(R.string.state_agent, first?.name ?: getString(R.string.agent_title))
+        else getString(if (state.banner.agent == null) R.string.agent_starting else R.string.agent_restarting, first?.id ?: "agy")
     }
     is Client.State.Offline -> getString(reasonText(state.reason))
 }

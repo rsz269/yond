@@ -63,7 +63,7 @@ class ClientTest {
     @Test fun tellsWhetherTheAgentIsReady() = test(
         { method, params, answer ->
             val ready = params.text("sessionId")
-            if (method == "session/cancel") send("""{"method":"_yond/agent","params":{"ready":$ready}}""")
+            if (method == "session/cancel") send("""{"method":"_yond/agent","params":{"ready":$ready,"name":"fake","version":"2"}}""")
             answer(""""result":{}""")
         },
     ) { client ->
@@ -71,6 +71,7 @@ class ClientTest {
         until(true)
         client.cancel("false")
         until(false)
+        assertEquals("fake 2", (client.state.first() as Client.State.Connected).banner.agent)
         client.cancel("true") // on the same connection
         until(true)
         assertEquals(listOf("session/cancel", "session/cancel"), calls)

@@ -61,10 +61,13 @@ suspend fun RpcSocket.banner(): Banner = read(call("initialize")) { answer ->
         serverName = meta.string("serverName"),
         version = answer.getValue("agentInfo").jsonObject.string("version"),
         agentReady = agent.getValue("ready").jsonPrimitive.boolean,
-        agent = if ("name" in agent) "${agent.string("name")} ${agent.string("version")}" else null,
+        agent = agentName(agent),
         agents = meta.list("agents").orEmpty().mapNotNull { Banner.Agent(it.text("id") ?: return@mapNotNull null, it.text("name") ?: return@mapNotNull null) },
     )
 }
+
+/** From what the daemon says about its agent. */
+internal fun agentName(agent: JsonObject): String? = agent.text("name")?.let { "$it ${agent.text("version").orEmpty()}".trim() }
 
 /** Uses up the link's code. [deviceName] is how the daemon will list this device. */
 suspend fun pair(link: PairingLink, deviceName: String): PairedServer {

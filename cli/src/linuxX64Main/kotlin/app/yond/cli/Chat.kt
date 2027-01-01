@@ -240,7 +240,7 @@ class Chat(private val client: Client, private var sessionId: String?, private v
     private fun status(): String {
         val connection = when (val state = state) {
             Client.State.Connecting -> "connecting…"
-            is Client.State.Connected -> if (state.banner.agentReady) "" else "agent starting…"
+            is Client.State.Connected -> if (state.banner.agentReady) "" else if (state.banner.agent == null) "starting the agent…" else "restarting the agent…"
             is Client.State.Offline -> "offline, trying again…"
         }
         val activity = when {

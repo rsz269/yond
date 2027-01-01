@@ -24,9 +24,11 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
             environment()["FAKE_AGENT_STATE"] = state.path
         }.start()
 
-    fun start() {
+    /** With [held], the first agent does not get ready until [release]. */
+    fun start(held: Boolean = false) {
         assumeTrue("run `uv sync` in backend/ first", File(backend, ".venv/bin/yondd").exists())
-        val agent = "env FAKE_AGENT_STATE=$state /usr/bin/python3 $backend/tests/fake_agent.py"
+        if (held) program("prj/held", "while [ ! -e $home/prj/go ]; do sleep 0.05; done; exec \"\$@\"")
+        val agent = (if (held) "$home/prj/held " else "") + "env FAKE_AGENT_STATE=$state /usr/bin/python3 $backend/tests/fake_agent.py"
         File(home, "config/yondd").mkdirs()
         File(home, "config/yondd/config.toml").writeText("root = \"$home/prj\"\nread_only = [\"$backend\"]\nclaude = \"$home/claude\"\n")
         program("claude/node_modules/.bin/claude-agent-acp", "exec env FAKE_AGENT_STATE=$state /usr/bin/python3 $backend/tests/fake_agent.py claude")
@@ -44,6 +46,8 @@ class Daemon(private val sandbox: Boolean = false) : AutoCloseable {
             Thread.sleep(20)
         }
     }
+
+    fun release() = File(home, "prj/go").writeText("")
 
     private fun program(name: String, script: String) = File(home, name).run {
         parentFile!!.mkdirs()

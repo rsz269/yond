@@ -23,6 +23,9 @@ import android.widget.Switch
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import app.yond.ui.connectionProblem
+import app.yond.core.Client
+import app.yond.core.Banner
 import app.yond.ui.ConversationActivity
 import app.yond.ui.PairActivity
 import app.yond.ui.PictureActivity
@@ -345,6 +348,22 @@ class ScreensTest {
             assertEquals(300 to 600, decodePicture(paint(300, 600, Color.RED, format), 2400).let { it.width to it.height })
         }
         for (data in listOf("", "no picture")) assertTrue(runCatching { decodePicture(data.toByteArray(), 100) }.exceptionOrNull() is IOException)
+    }
+
+    @Test fun anAgentThatStarts() {
+        daemon.start(held = true)
+        val sessions = pairByLink()
+        until("the agent to start") { sessions.actionBar!!.subtitle == "Starting agy acp…" }
+        picture(sessions, "starting")
+        daemon.release()
+        until("the agent") { sessions.actionBar!!.subtitle.let { it != null && "…" !in it } }
+
+        fun said(ready: Boolean, ran: String?, agent: String?) =
+            sessions.connectionProblem(Client.State.Connected(Banner("S", "box", "1", ready, ran, listOf(Banner.Agent("agy", "Antigravity"), Banner.Agent("claude", "Claude")))), agent)
+        assertEquals("Restarting agy acp…", said(false, "Antigravity 1", null))
+        assertEquals("Restarting agy acp…", said(false, "Antigravity 1", "Antigravity"))
+        assertEquals(null, said(false, "Antigravity 1", "Claude")) // has nothing to do with it
+        assertEquals(null, said(true, "Antigravity 1", null))
     }
 
     @Test fun settingsAndWork() {
