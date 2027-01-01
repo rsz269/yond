@@ -48,7 +48,7 @@ elif what == "delete":
         sys.exit(f"ERROR: The resource '{name}' was not found")
     os.remove(file)
 elif what == "list":
-    print(json.dumps([{"name": each[:-8], "zone": "https://x/zones/zone-a", "machineType": "x/big-1", "status": "RUNNING", "creationTimestamp": "now"}
+    print(json.dumps([{"name": each[:-8], "zone": "https://x/zones/zone-a", "machineType": "x/big-1", "status": "RUNNING", "creationTimestamp": "2026-12-31T20:30:15.123-08:00"}
                       for each in os.listdir(there) if each.endswith(".machine")]))
 '''
 OTHER = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FAKE_CLOUD/log"\n'
@@ -388,7 +388,7 @@ def test_the_command_line(tmp_path, cloud):
     (tmp_path / "config/yondd").mkdir(parents=True)
     (tmp_path / "config/yondd/config.toml").write_text(f'root = "{tmp_path}/prj"\n{CONFIG}')
     (cloud.path / "yond-a.machine").touch()
-    env = os.environ | {"HOME": str(tmp_path), "YOND_HOME": str(tmp_path / "data"), "XDG_CONFIG_HOME": str(tmp_path / "config")}
+    env = os.environ | {"HOME": str(tmp_path), "YOND_HOME": str(tmp_path / "data"), "XDG_CONFIG_HOME": str(tmp_path / "config"), "TZ": "XYZ-2"}
     run = lambda *args: subprocess.run([sys.executable, "-m", "yondd.cli", "machines", *args], env=env, capture_output=True, text=True).stdout  # noqa: E731
-    assert "yond-a  big-1  zone-a  running" in run() and cloud.machines()
+    assert "yond-a  big-1  zone-a  running, created 2027-01-01 06:30 XYZ\n" in run() and cloud.machines()
     assert "deleted" in run("--delete") and not cloud.machines() and "no machines" in run()

@@ -24,6 +24,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from .rpc import INVALID_PARAMS, METHOD_NOT_FOUND, RpcError
@@ -582,7 +583,8 @@ def show(config: Config, delete: bool) -> None:
             print("There are no machines.")
         for each in found:
             zone = each["zone"].rsplit("/", 1)[-1]
-            print(f"{each['name']}  {each['machineType'].rsplit('/', 1)[-1]}  {zone}  {each['status'].lower()}, created {each['creationTimestamp']}")
+            created = datetime.fromisoformat(each["creationTimestamp"]).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+            print(f"{each['name']}  {each['machineType'].rsplit('/', 1)[-1]}  {zone}  {each['status'].lower()}, created {created}")
             if delete:
                 subprocess.run(_gcloud_command(config, "delete", each["name"], f"--zone={zone}", "--delete-disks=all"), check=True, capture_output=True, text=True)
                 print("  deleted")
