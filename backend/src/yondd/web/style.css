@@ -37,8 +37,8 @@
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 15px; line-height: 1.45; }
 .hidden { display: none !important; }
 .logo-text { fill: var(--text); }
-.logo-mark { filter: brightness(0.68); } /* it is made for a dark background */
-@media (prefers-color-scheme: dark) { .logo-mark { filter: none; } }
+.logo-mark { fill: #78b800; } /* the real one is made for a dark background */
+@media (prefers-color-scheme: dark) { .logo-mark { fill: #dafa00; } }
 
 /* Layout */
 .app { display: grid; grid-template-columns: 310px 1fr; height: 100vh; overflow: hidden; }
