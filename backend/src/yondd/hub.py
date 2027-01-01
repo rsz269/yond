@@ -111,7 +111,9 @@ class Hub:
         self.machines: machines.Machines | None = None
         if sandbox and sandbox.machines:
             config = machines.Config.parse(dict(sandbox.machines))
-            self.machines = machines.Machines(config, store, sandbox.data, self._ask_about_machine, goes_on=before is not None)
+            self.machines = machines.Machines(
+                config, store, sandbox.data, self._ask_about_machine, self._wake_for_machine, goes_on=before is not None
+            )
         self.agents = {
             profile.id: make(
                 profile,
@@ -132,6 +134,7 @@ class Hub:
         self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
         self._questions: dict[asyncio.Future, dict] = {}  # these, as the agents have put them
         self._prompting = 0  # how many prompts are under way
+        self._waking: set[str] = set()  # sessions about to be prompted for their cloud machine
         self._tasks: set[asyncio.Task] = set()
         self._terminals: set[str] = set()  # the sessions open in one
         # The quota is asked for in a session of its own, which nobody gets to see.
@@ -164,7 +167,7 @@ class Hub:
             if (asked := agent.busy_with()) is None or any(method != "session/prompt" or params["sessionId"] == self._usage_session for method, params in asked):
                 return None
             turns += len(asked)
-        if turns != self._prompting or self._importing or any(future.done() for _, _, future in self._permissions.values()):
+        if turns != self._prompting or self._importing or self._waking or any(future.done() for _, _, future in self._permissions.values()):
             return None
         if self.machines and not self.machines.may_leave():
             return None
@@ -462,6 +465,8 @@ class Hub:
                 self._append(id, {"sessionUpdate": "_yond/turn_ended", **ended})
                 self._keep_mark(id)
                 self._count_turn(id, -1)
+                if ended.get("stopReason") == "end_turn" and self.machines:
+                    self.machines.turn_ended(id)
 
     async def cancel(self, id: str) -> None:
         self._require(id)
@@ -775,6 +780,23 @@ class Hub:
         outcome = await self._ask(id, {"toolCall": call, "options": options, "_ours": True}, request_id, known)
         return outcome.get("optionId") == "yes"
 
+    def _wake_for_machine(self, id: str, text: str) -> bool:
+        """Continues a conversation that stopped waiting before its machine was approved or ready."""
+        session = self.store.session(id)
+        if not session or session["open_turns"] or id in self._waking or id in self._look_for_terminals():
+            return False
+        self._waking.add(id)
+        self._keep(asyncio.create_task(self._prompt_for_machine(id, text)))
+        return True
+
+    async def _prompt_for_machine(self, id: str, text: str) -> None:
+        try:
+            await self.prompt(id, [{"type": "text", "text": text}])
+        except RpcError as exc:
+            log.warning("could not resume session %s for its machine: %s", id, exc)
+        finally:
+            self._waking.discard(id)
+
     def _keep_config(self, id: str, answer: dict) -> None:
         if found := {key: answer[key] for key in CONFIG_KEYS if answer.get(key)}:
             self.store.update_session(id, config=json.loads(self._require(id)["config"]) | found)
@@ -855,6 +877,8 @@ class Hub:
             event.set()
 
     def _count_turn(self, id: str, change: int) -> None:
+        if change > 0:
+            self._waking.discard(id)
         self.store.update_session(id, open_turns=self._require(id)["open_turns"] + change, updated_at=now())
         self._changed(id)
 

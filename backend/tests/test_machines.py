@@ -10,12 +10,19 @@ import time
 from contextlib import asynccontextmanager
 
 import pytest
+from conftest import FAKE_AGENT, Daemon
 from test_handover import Yondd
 from test_web import http_request
 
-from yondd.machines import Config, is_ours
+from yondd import machines as machines_mod
+from yondd import server
+from yondd.agents import Profile
+from yondd.hub import Hub
+from yondd.machines import APPROVED_NOTE, READY_NOTE, Config, is_ours
+from yondd.machines import Machines as MachineManager
 from yondd.sandbox import ConfigError
 from yondd.store import Store
+from yondd.web import start_web_server
 
 GCLOUD = '''#!/usr/bin/python3
 import json, os, sys, time
@@ -118,9 +125,56 @@ async def running(path, config=CONFIG):
         yondd.process.wait(10)
 
 
-pytestmark = pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubblewrap")
+needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubblewrap")
 
 
+@asynccontextmanager
+async def running_hub(tmp_path, monkeypatch):
+    """Hub + Machines + WebServer in-process, without bubblewrap."""
+    monkeypatch.setenv("FAKE_AGENT_STATE", str(tmp_path / "agent.json"))
+    config = Config.parse(
+        {
+            "project": "a-project",
+            "ssh_agent": "/run/keys.sock",
+            "hours": 2,
+            "max_hours": 4,
+            "types": {"intel": {"machine": "big-1", "zone": "zone-a", "about": "Fast"}},
+        }
+    )
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    daemon = Daemon(tmp_path)
+    first = Profile("agy", None, FAKE_AGENT, new={"mode": "accept-edits"})
+    store = Store(data / "yondd.db")
+    hub = Hub(store, [first], first_backoff=0.01, ready_timeout=5)
+    hub.machines = MachineManager(config, store, data, hub._ask_about_machine, hub._wake_for_machine)
+    listening = await server.start_server(hub, "127.0.0.1", 0, None)
+    web = await start_web_server(hub, 0)
+    daemon.store, daemon.hub = store, hub
+    daemon.url = f"ws://127.0.0.1:{listening.sockets[0].getsockname()[1]}"
+    task = asyncio.create_task(hub.run())
+    try:
+        yield daemon, hub
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for each in (web, listening):
+            each.close()
+            await each.wait_closed()
+        store.db.close()
+
+
+async def call_tool(hub, session, name, **arguments):
+    answer = await hub.machines.answer({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}, session)
+    result = answer["result"]
+    return ("! " if result["isError"] else "") + result["content"][0]["text"]
+
+
+def user_texts(phone, session):
+    return [u["update"]["content"]["text"] for u in phone.updates(session) if u["update"]["sessionUpdate"] == "user_message_chunk"]
+
+
+@needs_bwrap
 async def test_a_machine(tmp_path, cloud):
     (cloud.path / "yond-old.machine").touch()
     async with running(tmp_path) as yondd, yondd.phone() as phone:
@@ -157,6 +211,7 @@ async def test_a_machine(tmp_path, cloud):
         assert not cloud.machines() and not list((yondd.path / "data").glob("machine-*"))
 
 
+@needs_bwrap
 async def test_no(tmp_path, cloud):
     async with running(tmp_path) as yondd, yondd.phone() as phone:
         id = await yondd.conversation(phone)
@@ -173,6 +228,7 @@ async def test_no(tmp_path, cloud):
         assert "EXHAUSTED" in await starting and not cloud.machines()
 
 
+@needs_bwrap
 async def test_another_yondd(tmp_path, cloud):
     """It goes on with the question and the machine, and the agent can go on too."""
     async with running(tmp_path) as yondd:
@@ -197,6 +253,7 @@ async def test_another_yondd(tmp_path, cloud):
             await cloud.until(lambda: not cloud.machines())
 
 
+@needs_bwrap
 async def test_its_time_is_up(tmp_path, cloud):
     """Also if yondd was off meanwhile."""
     (tmp_path / "data").mkdir()
@@ -213,10 +270,109 @@ async def test_its_time_is_up(tmp_path, cloud):
 
 def test_whose_question():
     assert is_ours({"name": "call_mcp_tool", "rawInput": {"ServerName": "yond-machines"}})
+    assert is_ours({"name": "call_mcp_tool", "rawInput": {"ServerName": "yond-machines_acc48cc4"}})
     assert is_ours({"_meta": {"claudeCode": {"toolName": "mcp__yond-machines__start_machine"}}})
     for other in ({}, {"name": "run", "rawInput": {"ServerName": "yond-machines"}}, {"name": "call_mcp_tool", "rawInput": None},
+                  {"name": "call_mcp_tool", "rawInput": {"ServerName": "yond-machines_"}},
+                  {"name": "call_mcp_tool", "rawInput": {"ServerName": "yond-machines-other"}},
+                  {"name": "call_mcp_tool", "rawInput": {"ServerName": "yond-machines_xyz"}},
                   {"title": "mcp__yond-machines__x"}, {"_meta": {"claudeCode": {"toolName": "Bash"}}}):  # fmt: skip
         assert not is_ours(other)
+
+
+async def test_wakes_idle_session_after_approval(tmp_path, cloud, monkeypatch):
+    """If the agent stopped waiting before the user approved, approving wakes it, and ready wakes it if it did not poll."""
+    monkeypatch.setattr(machines_mod, "WAIT", 0.05)
+    async with running_hub(tmp_path, monkeypatch) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=id)
+        assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
+        asked = await phone.update(id, "_yond/permission_requested")
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        await phone.until(lambda p: APPROVED_NOTE in user_texts(p, id))
+        await phone.until(lambda p: READY_NOTE in user_texts(p, id))
+        await phone.until(lambda p: sum(u["update"]["sessionUpdate"] == "_yond/turn_ended" for u in p.updates(id)) == 2)
+        assert "is ready" in await call_tool(hub, id, "machine_status")
+        assert user_texts(phone, id) == [APPROVED_NOTE, READY_NOTE]
+        assert "as you asked" in await call_tool(hub, id, "delete_machine")
+        assert not cloud.machines()
+
+
+async def test_no_wake_while_waiting_or_denied(tmp_path, cloud, monkeypatch):
+    """No extra prompt is sent when the agent is still waiting for the tool call, or when the user says no."""
+    async with running_hub(tmp_path, monkeypatch) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=id)
+        starting = asyncio.create_task(call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench"))
+        asked = await phone.update(id, "_yond/permission_requested")
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        assert "is ready" in await starting
+        assert user_texts(phone, id) == []
+        await phone.prompt(id, "hi")
+        await asyncio.sleep(0.05)
+        assert user_texts(phone, id) == ["hi"]
+        assert "as you asked" in await call_tool(hub, id, "delete_machine")
+
+        monkeypatch.setattr(machines_mod, "WAIT", 0.05)
+        phone.notes.clear()
+        assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
+        asked = await phone.update(id, "_yond/permission_requested")
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="no")
+        await cloud.until(lambda: hub.machines.status == "ended")
+        await asyncio.sleep(0.05)
+        assert user_texts(phone, id) == []
+
+
+async def test_wakes_on_turn_end_if_ready_meanwhile(tmp_path, cloud, monkeypatch):
+    """If the machine becomes ready during a turn that ends without reading it, end_turn wakes the agent (cancel does not)."""
+    monkeypatch.setattr(machines_mod, "WAIT", 0.05)
+    async with running_hub(tmp_path, monkeypatch) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=id)
+        waiting_turn = phone.prompt(id, "wait")
+        await phone.update(id, "agent_message_chunk")
+        assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
+        asked = await phone.update(id, "_yond/permission_requested")
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        await cloud.until(lambda: hub.machines.status == "ready")
+        assert user_texts(phone, id) == ["wait"]
+        await phone.call("session/cancel", sessionId=id)
+        await waiting_turn
+        await asyncio.sleep(0.05)
+        assert user_texts(phone, id) == ["wait"]
+        await phone.prompt(id, "hi")
+        await phone.until(lambda p: READY_NOTE in user_texts(p, id))
+        await phone.until(lambda p: sum(u["update"]["sessionUpdate"] == "_yond/turn_ended" for u in p.updates(id)) == 3)
+        assert user_texts(phone, id) == ["wait", "hi", READY_NOTE]
+        assert "as you asked" in await call_tool(hub, id, "delete_machine")
+
+
+async def test_wakes_idle_session_when_creation_fails(tmp_path, cloud, monkeypatch):
+    monkeypatch.setattr(machines_mod, "WAIT", 0.05)
+    (cloud.path / "full").touch()
+    async with running_hub(tmp_path, monkeypatch) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=id)
+        assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
+        asked = await phone.update(id, "_yond/permission_requested")
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        await phone.until(lambda p: any("EXHAUSTED" in text for text in user_texts(p, id)))
+        assert not cloud.machines()
+
+
+async def test_forget_while_creating(tmp_path, cloud, monkeypatch):
+    """Deleting a conversation while its machine is being created still deletes the machine right away."""
+    monkeypatch.setattr(machines_mod, "WAIT", 0.05)
+    async with running_hub(tmp_path, monkeypatch) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=id)
+        assert "has not answered yet" in await call_tool(hub, id, "start_machine", type="intel", hours=1, reason="bench")
+        asked = await phone.update(id, "_yond/permission_requested")
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        await cloud.until(lambda: '"create"' in cloud.log())
+        await phone.call("_yond/session/delete", sessionId=id)
+        await cloud.until(lambda: hub.machines.status == "ended" and not cloud.machines())
+        assert '"describe"' not in cloud.log() and '"get-guest-attributes"' not in cloud.log()
 
 
 def test_configuration():

@@ -41,6 +41,8 @@ RETRY = 20.0
 POLL = 3.0
 SERVER = "yond-machines"  # what the agents know us as
 PROTOCOLS = ("2025-06-18", "2025-03-26")
+APPROVED_NOTE = "The user agreed to start the machine. Call machine_status until it is ready, then continue."
+READY_NOTE = "The cloud machine is ready. Call machine_status for how to log in, then continue."
 
 INSTRUCTIONS = (
     "Cloud machines for work that this computer cannot do, such as benchmarks on a certain kind of processor. Use these tools, "
@@ -130,8 +132,9 @@ class Config:
 
 def is_ours(call: dict) -> bool:
     """Whether an agent asks for permission to use one of these tools. Each has its own way to say so."""
-    if call.get("name") == "call_mcp_tool":  # agy
-        return (call.get("rawInput") or {}).get("ServerName") == SERVER
+    if call.get("name") == "call_mcp_tool":  # agy; adds a hash suffix when another session has a different token
+        server = (call.get("rawInput") or {}).get("ServerName")
+        return isinstance(server, str) and bool(re.fullmatch(rf"{re.escape(SERVER)}(?:_[0-9a-f]+)?", server))
     name = ((call.get("_meta") or {}).get("claudeCode") or {}).get("toolName")
     return isinstance(name, str) and name.startswith(f"mcp__{SERVER}__")
 
@@ -162,11 +165,22 @@ def _hours(hours: float) -> str:
 class Machines:
     """
     `ask` puts a question to the user in a conversation: with its id, a title and the request's id, and whether that has
-    been asked before already. It returns whether they agree. `goes_on` is whether another yondd has handed over to us.
+    been asked before already. It returns whether they agree. `wake` prompts an idle conversation once its machine is
+    approved, ready or failed to start, returning whether a turn was started. `goes_on` is whether another yondd has
+    handed over to us.
     """
 
-    def __init__(self, config: Config, store: Store, data: Path, ask: Callable[[str, str, str, bool], Awaitable[bool]], *, goes_on: bool = False):
-        self.config, self.store, self.data, self._ask = config, store, data, ask
+    def __init__(
+        self,
+        config: Config,
+        store: Store,
+        data: Path,
+        ask: Callable[[str, str, str, bool], Awaitable[bool]],
+        wake: Callable[[str, str], bool] = lambda session, text: False,
+        *,
+        goes_on: bool = False,
+    ):
+        self.config, self.store, self.data, self._ask, self._wake_session = config, store, data, ask, wake
         self._state: dict = json.loads(store.get_meta("machine") or "{}")
         self._asked_before = goes_on
         if self._state.get("status") == "asking" and not goes_on:
@@ -174,6 +188,7 @@ class Machines:
         self._changed = asyncio.Event()
         self._running = 0  # commands
         self._calls = 0
+        self._waiting = 0  # calls from the owning conversation waiting on the machine
         self._leaving = False
 
     # What we are at
@@ -233,13 +248,18 @@ class Machines:
                     title = f"Start a cloud machine for up to {_hours(state['hours'])}: {state['kind']} ({state['machine']}). {state['reason']}"
                     if await self._ask(state["session"], title, state["request"], before):
                         self._tell(status="creating", until=time.time() + state["hours"] * 3600)
+                        self._notify_if_idle(APPROVED_NOTE)
                     else:
                         self._end("The user did not agree to start the machine.")
                         self._wake()
                 case "creating":
                     await self._create()
-                    self._tell(status="ready")
-                    log.info("machine %s is ready", self._state["name"])
+                    if self._state.get("forgotten"):
+                        self._tell(status="deleting", why="")
+                    else:
+                        self._tell(status="ready", told=False)
+                        log.info("machine %s is ready", self._state["name"])
+                        self._notify_if_idle(READY_NOTE, mark="told")
                 case "ready":
                     left = self._state["until"] - time.time()
                     await self._wait(lambda: self.status != "ready", left)
@@ -249,14 +269,32 @@ class Machines:
                     await self._delete(self._state["name"], self._state["zone"])
                     await self._forget_key()
                     self._tell(status="ended")
+                    if self._state.get("failed"):
+                        self._notify_if_idle(self._state["why"], mark="told")
                 case _:
                     await self._wait(lambda: self.status != "ended")
         except Exception as exc:  # whatever it is, a machine must not be left behind, nor the agents be ended
             log.warning("%s: %s", self.status, exc, exc_info=not isinstance(exc, MachineError))
             if self.status == "creating":  # there may be something, whatever they say
-                self._tell(status="deleting", why=f"The machine could not be started: {exc}")
+                self._tell(status="deleting", why=f"The machine could not be started: {exc}", failed=True, told=False)
             else:
                 await asyncio.sleep(RETRY)
+
+    def _notify_if_idle(self, text: str, *, mark: str | None = None) -> None:
+        """If the owning conversation is no longer waiting, wakes it with `text`."""
+        if self._waiting or self._leaving or self._state.get("forgotten") or (mark and self._state.get(mark) is not False):
+            return
+        if self._wake_session(self._state["session"], text) and mark:
+            self._set(**{mark: True})
+
+    def turn_ended(self, session: str) -> None:
+        """If the agent stopped waiting right as its machine became ready or failed, wakes it."""
+        if self._state.get("session") != session:
+            return
+        if self.status == "ready":
+            self._notify_if_idle(READY_NOTE, mark="told")
+        elif self.status == "ended" and self._state.get("failed"):
+            self._notify_if_idle(self._state["why"], mark="told")
 
     async def _wait(self, done: Callable[[], bool], timeout: float | None = None) -> None:
         """Like `_until`, but stays here while we are leaving: nothing may begin then."""
@@ -351,6 +389,8 @@ class Machines:
             finally:
                 metadata.unlink(missing_ok=True)
             self._set(created=True)
+        if self._state.get("forgotten"):
+            return
         if not state.get("address"):
             about = json.loads(await self._gcloud("describe", name, zone))
             self._set(address=about["networkInterfaces"][0]["accessConfigs"][0]["natIP"])
@@ -358,6 +398,8 @@ class Machines:
         while True:
             if self._leaving:
                 await asyncio.Event().wait()
+            if self._state.get("forgotten"):
+                return
             try:
                 if not state.get("host_key"):  # as Google tells it, so nobody can pretend to be the machine
                     found = json.loads(await self._gcloud("get-guest-attributes", name, zone, "--query-path=hostkeys/"))
@@ -470,8 +512,15 @@ class Machines:
             case _:
                 raise RpcError(INVALID_PARAMS, f"No such tool: {tool}")
         if self._state.get("session") == session:
-            await self._until(lambda: self.status in ("ready", "ended"), WAIT)
-        return self._describe(session)
+            self._waiting += 1
+            try:
+                await self._until(lambda: self.status in ("ready", "ended"), WAIT)
+            finally:
+                self._waiting -= 1
+        text = self._describe(session)
+        if self._state.get("session") == session and self.status in ("ready", "ended") and self._state.get("told") is False:
+            self._set(told=True)
+        return text
 
     def _start(self, args: dict, session: str) -> None:
         kind, hours, reason = self.config.kinds.get(str(args.get("type"))), args.get("hours", self.config.hours), args.get("reason")
@@ -519,8 +568,12 @@ class Machines:
 
     def forget(self, session: str) -> None:
         """The conversation is gone, so nobody will use its machine."""
-        if self._state.get("session") == session and self.status == "ready":
+        if self._state.get("session") != session:
+            return
+        if self.status == "ready":
             self._tell(status="deleting", why="")
+        elif self.status == "creating":
+            self._tell(forgotten=True)
 
 
 def show(config: Config, delete: bool) -> None:
