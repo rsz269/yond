@@ -234,23 +234,36 @@ class ConversationTest {
         say("first", "m1", "user_message")
         conversation.apply(Update.Changed(Session("s", "/p", "T", "", seq, true, 0, pendingMessages = listOf("m1"))))
         assertEquals(Message.Status.PENDING, conversation.messageStatus(item(0)))
+        // Once the agent responds to m1, m1 is processed even while its turn is still running.
+        say("working on first", "a1")
+        assertEquals(Message.Status.PROCESSED, conversation.messageStatus(item(0)))
+        // A second message queued while m1's turn is still open stays pending even when more output for m1 arrives.
         say("second", "m2", "user_message")
         conversation.apply(Update.Changed(Session("s", "/p", "T", "", seq, true, 0, pendingMessages = listOf("m1", "m2"))))
-        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(1)))
+        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(2)))
+        say("still working on first", "a2")
+        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(2)))
+        // Once m1's turn ends and the agent responds to m2, m2 becomes processed.
         add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"end_turn","messageId":"m1"}""")
-        assertEquals(Message.Status.PROCESSED, conversation.messageStatus(item(0)))
-        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(1)))
-        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"cancelled","messageId":"m2"}""")
-        assertEquals(Message.Status.NONE, conversation.messageStatus(item(1)))
+        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(2)))
+        say("now answering second", "a3")
+        assertEquals(Message.Status.PROCESSED, conversation.messageStatus(item(2)))
+        // A message cancelled before the agent responds is neither pending nor processed.
+        say("third", "m3", "user_message")
+        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"cancelled","messageId":"m3"}""")
+        assertEquals(Message.Status.NONE, conversation.messageStatus(item(5)))
 
-        // Imported history without turn_ended reconciles against pendingMessages.
+        // Imported history + active turn with reply + queued follow-up reconciles accurately.
         val imported = Conversation()
-        imported.apply(Update.Changed(Session("s", "/p", "T", "", 3, true, 0, pendingMessages = listOf("live"))))
+        imported.apply(Update.Changed(Session("s", "/p", "T", "", 5, true, 0, pendingMessages = listOf("live1", "live2"))))
         imported.apply(Update.Event(1, Json.parseToJsonElement("""{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}""").jsonObject))
         imported.apply(Update.Event(2, Json.parseToJsonElement("""{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}""").jsonObject))
-        imported.apply(Update.Event(3, Json.parseToJsonElement("""{"sessionUpdate":"user_message_chunk","messageId":"live","content":{"type":"text","text":"now"}}""").jsonObject))
+        imported.apply(Update.Event(3, Json.parseToJsonElement("""{"sessionUpdate":"user_message_chunk","messageId":"live1","content":{"type":"text","text":"now"}}""").jsonObject))
+        imported.apply(Update.Event(4, Json.parseToJsonElement("""{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","status":"in_progress"}""").jsonObject))
+        imported.apply(Update.Event(5, Json.parseToJsonElement("""{"sessionUpdate":"user_message_chunk","messageId":"live2","content":{"type":"text","text":"queued"}}""").jsonObject))
         assertEquals(Message.Status.PROCESSED, imported.messageStatus(imported.items[0] as Message))
-        assertEquals(Message.Status.PENDING, imported.messageStatus(imported.items[2] as Message))
+        assertEquals(Message.Status.PROCESSED, imported.messageStatus(imported.items[2] as Message))
+        assertEquals(Message.Status.PENDING, imported.messageStatus(imported.items[4] as Message))
     }
 
     @Test fun nonsenseIsIgnored() {

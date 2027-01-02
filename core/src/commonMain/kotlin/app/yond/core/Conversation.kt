@@ -98,6 +98,7 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
     private val list = ArrayList<Item>()
     private val calls = HashMap<String, ToolCall>()
     private val messageIds = HashSet<String>()
+    private val openTurns = ArrayList<Message>()
     private var summary: Session? = null // until we have the events it knows of
 
     val items: List<Item> get() = list
@@ -217,12 +218,31 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
             }
             val pending = it.pendingMessages?.toHashSet() ?: if (it.running) null else emptySet()
             if (pending != null) {
+                openTurns.clear()
+                var firstActiveIdx = -1
                 list.forEachIndexed { i, item ->
-                    if (item is Message && item.role == Message.Role.USER && item.seq <= it.lastSeq && item.status == Message.Status.PENDING) {
-                        if (item.messageId == null || item.messageId !in pending) {
-                            item.status = Message.Status.PROCESSED
-                            touch(i)
+                    if (item is Message && item.role == Message.Role.USER) {
+                        if (item.seq <= it.lastSeq) {
+                            if (item.messageId != null && item.messageId in pending) {
+                                openTurns += item
+                                if (firstActiveIdx < 0) firstActiveIdx = i
+                            } else if (item.status == Message.Status.PENDING) {
+                                item.status = Message.Status.PROCESSED
+                                touch(i)
+                            }
+                        } else if (item.status == Message.Status.PENDING) {
+                            openTurns += item
                         }
+                    }
+                }
+                val firstOpen = openTurns.firstOrNull()
+                if (firstActiveIdx >= 0 && firstOpen?.status == Message.Status.PENDING) {
+                    val hasReply = list.subList(firstActiveIdx + 1, list.size).any { next ->
+                        (next is Message && next.role != Message.Role.USER) || next is ToolCall || next is Permission
+                    }
+                    if (hasReply) {
+                        firstOpen.status = Message.Status.PROCESSED
+                        touch(firstActiveIdx)
                     }
                 }
             }
@@ -234,8 +254,17 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
         touched = 0
         calls.clear()
         messageIds.clear()
+        openTurns.clear()
         plan = emptyList()
         context = null
+    }
+
+    private fun markActiveProcessed() {
+        val first = openTurns.firstOrNull() ?: return
+        if (first.status == Message.Status.PENDING) {
+            first.status = Message.Status.PROCESSED
+            touch(list.indexOf(first))
+        }
     }
 
     private fun add(data: JsonObject) {
@@ -247,9 +276,13 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
             "agent_message_chunk" -> addText(Message.Role.AGENT, data)
             "agent_thought_chunk" -> addText(Message.Role.THOUGHT, data)
             "tool_call", "tool_call_update" -> addCall(data)
-            "plan" -> plan = steps(data.list("entries"), "content")
+            "plan" -> {
+                markActiveProcessed()
+                plan = steps(data.list("entries"), "content")
+            }
             "usage_update" -> context = Context(data.long("used") ?: return, data.long("size")?.takeIf { it > 0 } ?: return)
             "_yond/permission_requested" -> {
+                markActiveProcessed()
                 val options = data.list("options").orEmpty().mapNotNull { option ->
                     val kind = option.text("kind").orEmpty()
                     val allows = if (kind.startsWith("allow")) true else if (kind.startsWith("reject")) false else null
@@ -270,26 +303,25 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
             "_yond/turn_ended" -> {
                 val reason = data.text("stopReason") ?: "error"
                 val messageId = data.text("messageId")
-                val doneStatus = if (reason == "end_turn") Message.Status.PROCESSED else Message.Status.NONE
+                fun finish(message: Message) {
+                    val next = if (reason == "end_turn") Message.Status.PROCESSED else if (message.status == Message.Status.PENDING) Message.Status.NONE else message.status
+                    if (message.status != next) {
+                        message.status = next
+                        touch(list.indexOf(message))
+                    }
+                }
                 if (messageId != null) {
+                    openTurns.removeAll { it.messageId == messageId }
                     val index = list.indexOfLast { it is Message && it.role == Message.Role.USER && it.messageId == messageId }
-                    if (index >= 0) {
-                        (list[index] as Message).status = doneStatus
-                        touch(index)
-                    }
+                    if (index >= 0) finish(list[index] as Message)
                 } else if (reason == "interrupted") {
-                    list.forEachIndexed { i, item ->
-                        if (item is Message && item.role == Message.Role.USER && item.status == Message.Status.PENDING) {
-                            item.status = Message.Status.NONE
-                            touch(i)
-                        }
-                    }
+                    openTurns.forEach(::finish)
+                    openTurns.clear()
+                    list.forEach { item -> if (item is Message && item.role == Message.Role.USER && item.status == Message.Status.PENDING) finish(item) }
                 } else {
-                    val index = list.indexOfFirst { it is Message && it.role == Message.Role.USER && it.status == Message.Status.PENDING }
-                    if (index >= 0) {
-                        (list[index] as Message).status = doneStatus
-                        touch(index)
-                    }
+                    val target = openTurns.removeFirstOrNull()
+                        ?: list.firstOrNull { it is Message && it.role == Message.Role.USER && it.status == Message.Status.PENDING } as Message?
+                    if (target != null) finish(target)
                 }
                 if (reason != "end_turn") list += Ending(reason, data.obj("error").text("message"))
             }
@@ -297,19 +329,24 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
     }
 
     private fun addText(role: Message.Role, data: JsonObject) {
+        if (role != Message.Role.USER) markActiveProcessed()
         val content = data.obj("content")
         val picture = Picture.of(content)
         val text = content.text("text") ?: if (picture != null) "" else "[${content.text("type") ?: "?"}]"
         val id = data.text("messageId")
         // Ids only tell neighbours apart: agents reuse them for thoughts and answers.
         val last = (list.lastOrNull() as? Message)?.takeIf { it.role == role && it.messageId == id }
-        val message = last ?: Message(role, id).also(list::add)
+        val message = last ?: Message(role, id).also {
+            list.add(it)
+            if (role == Message.Role.USER) openTurns.add(it)
+        }
         message.seq = lastSeq
         if (picture != null) message.pictures += picture else message.add(text)
         touch(list.lastIndex)
     }
 
     private fun addCall(data: JsonObject) {
+        markActiveProcessed()
         if (data.text("name") == "update_steps") { // how agy keeps its to-do list
             plan = steps(data.obj("rawInput").list("steps") ?: return, "title")
             return

@@ -30,6 +30,7 @@ export class Conversation {
     this.items = [];
     this._calls = new Map();
     this._messageIds = new Set();
+    this._openTurns = [];
     this._summary = null;
     this.plan = [];
     this.title = null;
@@ -99,6 +100,7 @@ export class Conversation {
     this.items = [];
     this._calls.clear();
     this._messageIds.clear();
+    this._openTurns = [];
     this.plan = [];
     this.context = null;
     this._touched = 0;
@@ -169,16 +171,38 @@ export class Conversation {
           }
         });
       }
-      const pending = Array.isArray(meta.pendingMessages) ? new Set(meta.pendingMessages) : meta.running ? null : new Set();
-      if (pending !== null) {
+      const pendingList = Array.isArray(meta.pendingMessages) ? meta.pendingMessages : meta.running ? null : [];
+      if (pendingList !== null) {
+        const pendingSet = new Set(pendingList);
+        this._openTurns = [];
+        let firstActiveIdx = -1;
         this.items.forEach((item, idx) => {
-          if (item.type === "message" && item.role === "user" && item.seq <= summarySeq) {
-            if (item.status === "pending" && !(item.messageId && pending.has(item.messageId))) {
-              item.status = "processed";
-              this._touch(idx);
+          if (item.type === "message" && item.role === "user") {
+            if (item.seq <= summarySeq) {
+              if (item.messageId && pendingSet.has(item.messageId)) {
+                this._openTurns.push(item);
+                if (firstActiveIdx < 0) firstActiveIdx = idx;
+              } else if (item.status === "pending") {
+                item.status = "processed";
+                this._touch(idx);
+              }
+            } else if (item.status === "pending") {
+              this._openTurns.push(item);
             }
           }
         });
+        if (firstActiveIdx >= 0 && this._openTurns[0]?.status === "pending") {
+          const hasReply = this.items.slice(firstActiveIdx + 1).some(
+            (it) =>
+              (it.type === "message" && (it.role === "agent" || it.role === "thought")) ||
+              it.type === "call" ||
+              it.type === "permission",
+          );
+          if (hasReply) {
+            this._openTurns[0].status = "processed";
+            this._touch(firstActiveIdx);
+          }
+        }
       }
     }
   }
@@ -200,6 +224,7 @@ export class Conversation {
         this._addCall(data);
         break;
       case "plan":
+        this._markActiveProcessed();
         this.plan = parseSteps(data.entries, "content");
         break;
       case "usage_update":
@@ -208,6 +233,7 @@ export class Conversation {
         }
         break;
       case "_yond/permission_requested": {
+        this._markActiveProcessed();
         const requestId = data.requestId;
         if (!requestId) return;
         const options = (data.options || [])
@@ -240,29 +266,32 @@ export class Conversation {
       case "_yond/turn_ended": {
         const reason = data.stopReason || "error";
         const msgId = data.messageId || null;
-        const doneStatus = reason === "end_turn" ? "processed" : "none";
+        const finish = (msg) => {
+          const next = reason === "end_turn" ? "processed" : msg.status === "pending" ? "none" : msg.status;
+          if (msg.status !== next) {
+            msg.status = next;
+            this._touch(this.items.indexOf(msg));
+          }
+        };
         if (msgId) {
+          const openIdx = this._openTurns.findIndex((m) => m.messageId === msgId);
+          if (openIdx >= 0) this._openTurns.splice(openIdx, 1);
           for (let i = this.items.length - 1; i >= 0; i--) {
             const item = this.items[i];
             if (item.type === "message" && item.role === "user" && item.messageId === msgId) {
-              item.status = doneStatus;
-              this._touch(i);
+              finish(item);
               break;
             }
           }
         } else if (reason === "interrupted") {
-          this.items.forEach((item, idx) => {
-            if (item.type === "message" && item.role === "user" && item.status === "pending") {
-              item.status = "none";
-              this._touch(idx);
-            }
+          for (const msg of this._openTurns) finish(msg);
+          this._openTurns = [];
+          this.items.forEach((item) => {
+            if (item.type === "message" && item.role === "user" && item.status === "pending") finish(item);
           });
         } else {
-          const idx = this.items.findIndex((item) => item.type === "message" && item.role === "user" && item.status === "pending");
-          if (idx >= 0) {
-            this.items[idx].status = doneStatus;
-            this._touch(idx);
-          }
+          const msg = this._openTurns.shift() || this.items.find((item) => item.type === "message" && item.role === "user" && item.status === "pending");
+          if (msg) finish(msg);
         }
         if (reason !== "end_turn") {
           this.items.push({ type: "ending", reason, error: data.error?.message || null });
@@ -272,7 +301,16 @@ export class Conversation {
     }
   }
 
+  _markActiveProcessed() {
+    const first = this._openTurns[0];
+    if (first && first.status === "pending") {
+      first.status = "processed";
+      this._touch(this.items.indexOf(first));
+    }
+  }
+
   _addText(role, data) {
+    if (role !== "user") this._markActiveProcessed();
     const content = data.content || {};
     const pic = pictureOf(content);
     const text = typeof content.text === "string" ? content.text : pic ? "" : `[${content.type || "?"}]`;
@@ -285,6 +323,7 @@ export class Conversation {
     } else {
       msg = { type: "message", role, messageId: id, text: "", pictures: [], _blocks: null, seq: this.lastSeq, status: role === "user" ? "pending" : null };
       this.items.push(msg);
+      if (role === "user") this._openTurns.push(msg);
     }
     if (pic) {
       msg.pictures.push(pic);
@@ -313,6 +352,7 @@ export class Conversation {
   }
 
   _addCall(data) {
+    this._markActiveProcessed();
     if (data.name === "update_steps") {
       if (data.rawInput?.steps) this.plan = parseSteps(data.rawInput.steps, "title");
       return;
