@@ -100,11 +100,18 @@ Agents can start Google Cloud machines, for example to measure on another proces
     ssh_agent = "/run/user/1000/yond-ssh/agent.sock"  # one that the agents can use: its folder has to be in `read_only`
     hours = 3                                         # unless the agent says otherwise
     max_hours = 8
+    allow_project_images = false                      # true also lets agents pick any custom image/family in `project`
 
     [machines.types.intel]
     machine = "c4-standard-16"
     zone = "europe-west4-a"
     about = "Intel Emerald Rapids"                    # for the agent; optional, as are image, image_project, disk (GB) and disk_type
+
+    [machines.images.cuda]                            # optional named image presets (exact `image` or `image_family`)
+    image = "cuda-12-4-ubuntu-2404"                   # or: image_family = "cuda-ubuntu"
+    image_project = "my-project"                      # optional; defaults to `machines.project`
+    disk = 100                                        # optional minimum boot disk size in GB
+    about = "Ubuntu 24.04 with CUDA 12.4"
 
 `yondd` runs `gcloud` with your login, which the agents do not get. They get MCP tools from it: `list_machine_types`,
 `start_machine`, `machine_status` and `delete_machine`. Conversations opened from then on have them.

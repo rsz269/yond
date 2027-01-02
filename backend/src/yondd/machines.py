@@ -23,7 +23,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -71,6 +71,14 @@ TOOLS = [
                 "type": {"type": "string", "description": "One of the names from list_machine_types."},
                 "hours": {"type": "number", "description": "After how many hours it is deleted at the latest."},
                 "reason": {"type": "string", "description": "What it is for, in a few words. The user sees this when they are asked."},
+                "image": {
+                    "type": "string",
+                    "description": "Optional image preset name from list_machine_types, or a custom GCE image name in the project when allowed.",
+                },
+                "image_family": {
+                    "type": "string",
+                    "description": "Optional custom GCE image family in the project when allowed (cannot be combined with image).",
+                },
             },
             "required": ["type", "reason"],
             "additionalProperties": False,
@@ -106,23 +114,48 @@ class Kind:
 
 
 @dataclass(frozen=True)
+class Image:
+    image: str | None = None  # exact GCE image name (--image=...)
+    image_family: str | None = None  # GCE image family (--image-family=...)
+    image_project: str | None = None  # defaults to Config.project
+    disk: int | None = None  # optional minimum boot disk size in GB
+    about: str = ""
+
+
+@dataclass(frozen=True)
 class Config:
     project: str
     kinds: dict[str, Kind]
     ssh_agent: str  # the socket of one that holds the agents' keys, and that they can use
     hours: float = 3
     max_hours: float = 8
+    images: dict[str, Image] = field(default_factory=dict)
+    allow_project_images: bool = False
 
     @classmethod
     def parse(cls, given: dict) -> Config:
         """From the configuration's [machines]."""
         try:
             kinds = {name: Kind(**kind) for name, kind in given.pop("types").items()}
-            config = cls(kinds=kinds, **given)
+            images = {name: Image(**img) for name, img in given.pop("images", {}).items()}
+            config = cls(kinds=kinds, images=images, **given)
+            if not isinstance(config.allow_project_images, bool):
+                raise ValueError("`allow_project_images` has to be true or false")
             for kind in kinds.values():  # all of these end up in gcloud's command line
                 for name, value in vars(kind).items():
                     if name != "about" and not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", str(value)):
                         raise ValueError(f"{name} = {value!r}")
+            for alias, img in images.items():
+                if not alias or any(ch.isspace() for ch in alias):
+                    raise ValueError(f"image alias = {alias!r}")
+                if bool(img.image) == bool(img.image_family):
+                    raise ValueError(f"image {alias!r} must set exactly one of `image` or `image_family`")
+                for field_name, pattern in (("image", r"[a-z0-9][a-z0-9.-]*"), ("image_family", r"[a-z0-9][a-z0-9.-]*"), ("image_project", r"[a-z0-9][a-z0-9.:-]*")):
+                    val = getattr(img, field_name)
+                    if val is not None and (not isinstance(val, str) or not re.fullmatch(pattern, val)):
+                        raise ValueError(f"{field_name} = {val!r}")
+                if img.disk is not None and (isinstance(img.disk, bool) or not isinstance(img.disk, int) or img.disk <= 0):
+                    raise ValueError(f"disk = {img.disk!r}")
             if not kinds or not re.fullmatch(r"[a-z0-9][a-z0-9.:-]*", config.project) or not 0 < config.hours <= config.max_hours <= 24:
                 raise ValueError("`project`, `types`, `hours` and `max_hours` (up to 24) have to make sense")
             if not Path(config.ssh_agent).is_absolute():
@@ -147,8 +180,8 @@ def _program(name: str) -> str:
     raise MachineError(f"There is no {name} on the computer.")
 
 
-def _gcloud_command(config: Config, *args: str) -> list[str]:
-    return [_program("gcloud"), "compute", "instances", *args, f"--project={config.project}", "--quiet", "--format=json"]
+def _gcloud_command(config: Config, *args: str, resource: str = "instances") -> list[str]:
+    return [_program("gcloud"), "compute", resource, *args, f"--project={config.project}", "--quiet", "--format=json"]
 
 
 def _ours(config: Config) -> list[str]:
@@ -270,7 +303,8 @@ class Machines:
             match self.status:
                 case "asking":
                     state = self._state
-                    title = f"Start a cloud machine for up to {_hours(state['hours'])}: {state['kind']} ({state['machine']}). {state['reason']}"
+                    img = f", image: {state['image_label']}" if state.get("image_label") else ""
+                    title = f"Start a cloud machine for up to {_hours(state['hours'])}: {state['kind']} ({state['machine']}{img}). {state['reason']}"
                     if await self._ask(state["session"], title, state["request"]):
                         self._tell(status="creating", until=time.time() + state["hours"] * 3600)
                         self._notify_if_idle(APPROVED_NOTE)
@@ -403,10 +437,13 @@ class Machines:
             await self._run([_program("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(self._key)])
             metadata = self.data / "machine-login"
             metadata.write_text(f"{USER}:{self._key.with_suffix('.pub').read_text()}")
+            image_arg = state.get("image_arg") or f"--image-family={kind.image}"
+            image_project = state.get("image_project") or kind.image_project
+            disk = state.get("disk") or kind.disk
             try:
                 await self._gcloud(
-                    "create", name, zone, f"--machine-type={kind.machine}", f"--image-family={kind.image}", f"--image-project={kind.image_project}",
-                    f"--boot-disk-size={kind.disk}GB", f"--boot-disk-type={kind.disk_type}", "--boot-disk-auto-delete",
+                    "create", name, zone, f"--machine-type={kind.machine}", image_arg, f"--image-project={image_project}",
+                    f"--boot-disk-size={disk}GB", f"--boot-disk-type={kind.disk_type}", "--boot-disk-auto-delete",
                     f"--max-run-duration={round(state['hours'] * 3600)}s", "--instance-termination-action=DELETE",
                     "--no-service-account", "--no-scopes", f"--labels={LABEL}=1",
                     "--metadata=enable-guest-attributes=TRUE", f"--metadata-from-file=ssh-keys={metadata}",
@@ -518,8 +555,29 @@ class Machines:
     async def _call(self, tool: str | None, args: dict, session: str) -> str:
         match tool:
             case "list_machine_types":
-                kinds = [f"- {name}: {kind.machine} in {kind.zone}" + (f". {kind.about}" if kind.about else "") for name, kind in self.config.kinds.items()]
-                return "\n".join([*kinds, f"For {_hours(self.config.hours)} unless you say otherwise, and {_hours(self.config.max_hours)} at most."])
+                lines = [
+                    f"- {name}: {kind.machine} in {kind.zone}" + (f". {kind.about}" if kind.about else "") for name, kind in self.config.kinds.items()
+                ]
+                lines.append(f"For {_hours(self.config.hours)} unless you say otherwise, and {_hours(self.config.max_hours)} at most.")
+                if self.config.images:
+                    lines.append("")
+                    lines.append("Configured images (pass as `image`):")
+                    for name, img in self.config.images.items():
+                        target = img.image or f"family {img.image_family}"
+                        proj = img.image_project or self.config.project
+                        lines.append(f"- {name}: {target} in {proj}" + (f". {img.about}" if img.about else ""))
+                if self.config.allow_project_images:
+                    project_images = await self._list_project_images()
+                    lines.append("")
+                    if project_images:
+                        lines.append(f"Custom images in {self.config.project} (pass `image` or `image_family`):")
+                        for each in project_images:
+                            fam = f" (family: {each['family']})" if each.get("family") else ""
+                            desc = f". {each['description']}" if each.get("description") else ""
+                            lines.append(f"- {each['name']}{fam}{desc}")
+                    else:
+                        lines.append(f"Custom images in {self.config.project} are allowed via `image` or `image_family`.")
+                return "\n".join(lines)
             case "start_machine":
                 self._start(args, session)
             case "machine_status":
@@ -547,6 +605,42 @@ class Machines:
             self._set(told=True)
         return text
 
+    async def _list_project_images(self) -> list[dict]:
+        try:
+            raw = await self._run(_gcloud_command(self.config, "list", "--no-standard-images", resource="images"), timeout=15)
+            return json.loads(raw or "[]")
+        except (MachineError, ValueError) as exc:
+            log.warning("could not list project images: %s", exc)
+            return []
+
+    def _resolve_image(self, kind: Kind, args: dict) -> tuple[str, str, int, str | None]:
+        """Returns `(image_arg, image_project, disk_gb, image_label)` for gcloud create."""
+        image, family = args.get("image"), args.get("image_family")
+        if image is not None and family is not None:
+            raise MachineError("Give either `image` or `image_family`, not both.")
+        if image is None and family is None:
+            return f"--image-family={kind.image}", kind.image_project, kind.disk, None
+        if image is not None:
+            if not isinstance(image, str) or not image.strip():
+                raise MachineError("`image` has to be a non-empty string.")
+            if preset := self.config.images.get(image):
+                arg = f"--image={preset.image}" if preset.image else f"--image-family={preset.image_family}"
+                project = preset.image_project or self.config.project
+                disk = max(kind.disk, preset.disk) if preset.disk else kind.disk
+                return arg, project, disk, image
+            if self.config.allow_project_images:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", image):
+                    raise MachineError(f"Invalid image name: {image!r}")
+                return f"--image={image}", self.config.project, kind.disk, image
+            if self.config.images:
+                raise MachineError(f"There is no such image. Choose one of: {', '.join(self.config.images)}")
+            raise MachineError("Custom images are not enabled in yondd's configuration.")
+        if not self.config.allow_project_images:
+            raise MachineError("Custom project image families are not enabled in yondd's configuration.")
+        if not isinstance(family, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", family):
+            raise MachineError(f"Invalid image family: {family!r}")
+        return f"--image-family={family}", self.config.project, kind.disk, f"family:{family}"
+
     def _start(self, args: dict, session: str) -> None:
         kind, hours, reason = self.config.kinds.get(str(args.get("type"))), args.get("hours", self.config.hours), args.get("reason")
         if not kind:
@@ -555,12 +649,23 @@ class Machines:
             raise MachineError(f"`hours` has to be a number from 0.25 to {self.config.max_hours:g}.")
         if not isinstance(reason, str) or not reason.strip():
             raise MachineError("Say in `reason` what it is for. The user decides by that.")
+        image_arg, image_project, disk, image_label = self._resolve_image(kind, args)
         if self.status != "ended":
             raise MachineError("There can be only one machine at a time. " + self._describe(session))
         if self._leaving:
             raise MachineError("yondd is being updated. Try again in a few seconds.")
         id = uuid.uuid4()
-        self._state = {"session": session, "kind": str(args["type"]), "machine": kind.machine, "zone": kind.zone, "hours": hours}
+        self._state = {
+            "session": session,
+            "kind": str(args["type"]),
+            "machine": kind.machine,
+            "zone": kind.zone,
+            "hours": hours,
+            "image_arg": image_arg,
+            "image_project": image_project,
+            "disk": disk,
+            **({"image_label": image_label} if image_label else {}),
+        }
         self._tell(status="asking", reason=" ".join(reason.split())[:200], name=f"yond-{id.hex[:10]}", request=str(id))
 
     def _require_own(self, session: str) -> None:

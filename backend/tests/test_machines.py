@@ -31,6 +31,10 @@ args = sys.argv[1:]
 with open(there + "/log", "a") as log:
     log.write(json.dumps(args) + "\\n")
 what, name = args[2], args[3]
+if args[1] == "images" and what == "list":
+    images_file = there + "/images.json"
+    print(open(images_file).read() if os.path.exists(images_file) else "[]")
+    sys.exit(0)
 file = f"{there}/{name}.machine"
 if what == "create":
     if os.path.exists(there + "/full"):
@@ -129,7 +133,7 @@ needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubble
 
 
 @asynccontextmanager
-async def running_hub(tmp_path, monkeypatch):
+async def running_hub(tmp_path, monkeypatch, **extra_config):
     """Hub + Machines + WebServer in-process, without bubblewrap."""
     monkeypatch.setenv("FAKE_AGENT_STATE", str(tmp_path / "agent.json"))
     config = Config.parse(
@@ -139,10 +143,11 @@ async def running_hub(tmp_path, monkeypatch):
             "hours": 2,
             "max_hours": 4,
             "types": {"intel": {"machine": "big-1", "zone": "zone-a", "about": "Fast"}},
+            **extra_config,
         }
     )
     data = tmp_path / "data"
-    data.mkdir(exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
     daemon = Daemon(tmp_path)
     first = Profile("agy", None, FAKE_AGENT, new={"mode": "accept-edits"})
     store = Store(data / "yondd.db")
@@ -406,9 +411,104 @@ async def test_forget_while_creating(tmp_path, cloud, monkeypatch):
 def test_configuration():
     good = {"project": "p", "ssh_agent": "/s", "types": {"a": {"machine": "m", "zone": "z"}}}
     assert Config.parse(dict(good)).kinds["a"].disk == 50
-    for bad in ({"project": "--x"}, {"ssh_agent": "s"}, {"hours": 9}, {"more": 1}, {"types": {}}, {"types": {"a": {"machine": "m --x", "zone": "z"}}}):
+    parsed = Config.parse(
+        dict(good)
+        | {
+            "allow_project_images": True,
+            "images": {
+                "cuda": {"image": "cuda-v1", "disk": 120, "about": "CUDA"},
+                "dl": {"image_family": "pytorch-gpu", "image_project": "deeplearning-platform-release"},
+            },
+        }
+    )
+    assert parsed.allow_project_images and parsed.images["cuda"].disk == 120 and parsed.images["dl"].image_family == "pytorch-gpu"
+    for bad in (
+        {"project": "--x"},
+        {"ssh_agent": "s"},
+        {"hours": 9},
+        {"more": 1},
+        {"types": {}},
+        {"types": {"a": {"machine": "m --x", "zone": "z"}}},
+        {"allow_project_images": "yes"},
+        {"images": {"a": {}}},
+        {"images": {"a": {"image": "x", "image_family": "y"}}},
+        {"images": {"a": {"image": "--bad"}}},
+        {"images": {"a": {"image": "x", "image_project": "--bad"}}},
+        {"images": {"a": {"image": "x", "disk": 0}}},
+        {"images": {"a": {"image": "x", "disk": True}}},
+        {"images": {"bad name": {"image": "x"}}},
+    ):
         with pytest.raises(ConfigError):
             Config.parse(good | bad)
+
+
+async def test_custom_images(tmp_path, cloud, monkeypatch):
+    """Named image presets and allow_project_images work end-to-end and show up in approval prompts."""
+    (cloud.path / "images.json").write_text(
+        json.dumps([{"name": "baked-cuda-1", "family": "baked-cuda", "description": "CUDA 12.4"}])
+    )
+    extra = {
+        "allow_project_images": True,
+        "images": {
+            "cuda": {"image": "cuda-12-4-img", "disk": 120, "about": "CUDA preset"},
+            "dl": {"image_family": "dl-fam", "image_project": "dl-proj"},
+        },
+    }
+    async with running_hub(tmp_path, monkeypatch, **extra) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=id)
+
+        listed = await call_tool(hub, id, "list_machine_types")
+        assert "cuda: cuda-12-4-img in a-project. CUDA preset" in listed
+        assert "dl: family dl-fam in dl-proj" in listed
+        assert "baked-cuda-1 (family: baked-cuda). CUDA 12.4" in listed
+
+        # Invalid arguments rejected cleanly.
+        for bad in (
+            {"image": "cuda", "image_family": "baked-cuda"},
+            {"image": "--inject"},
+            {"image_family": "--inject"},
+            {"image": ""},
+        ):
+            assert (await call_tool(hub, id, "start_machine", type="intel", reason="bench", **bad)).startswith("! ")
+
+        # 1) Named exact-image preset with larger disk override.
+        starting = asyncio.create_task(call_tool(hub, id, "start_machine", type="intel", hours=1, reason="render", image="cuda"))
+        asked = await phone.update(id, "_yond/permission_requested")
+        assert asked["toolCall"]["title"] == "Start a cloud machine for up to 1 hour: intel (big-1, image: cuda). render"
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        assert "is ready" in await starting
+        created = [json.loads(line) for line in cloud.log().splitlines() if '"create"' in line][-1]
+        assert {"--image=cuda-12-4-img", "--image-project=a-project", "--boot-disk-size=120GB"} <= set(created)
+        assert "as you asked" in await call_tool(hub, id, "delete_machine")
+
+        # 2) Direct custom project image via allow_project_images.
+        phone.notes.clear()
+        starting = asyncio.create_task(call_tool(hub, id, "start_machine", type="intel", hours=1, reason="test", image="baked-cuda-1"))
+        asked = await phone.update(id, "_yond/permission_requested")
+        assert asked["toolCall"]["title"] == "Start a cloud machine for up to 1 hour: intel (big-1, image: baked-cuda-1). test"
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        assert "is ready" in await starting
+        created = [json.loads(line) for line in cloud.log().splitlines() if '"create"' in line][-1]
+        assert {"--image=baked-cuda-1", "--image-project=a-project", "--boot-disk-size=50GB"} <= set(created)
+        assert "as you asked" in await call_tool(hub, id, "delete_machine")
+
+        # 3) Direct custom project image_family via allow_project_images.
+        phone.notes.clear()
+        starting = asyncio.create_task(call_tool(hub, id, "start_machine", type="intel", hours=1, reason="test", image_family="baked-cuda"))
+        asked = await phone.update(id, "_yond/permission_requested")
+        assert asked["toolCall"]["title"] == "Start a cloud machine for up to 1 hour: intel (big-1, image: family:baked-cuda). test"
+        await phone.call("_yond/permission/answer", sessionId=id, requestId=asked["requestId"], optionId="yes")
+        assert "is ready" in await starting
+        created = [json.loads(line) for line in cloud.log().splitlines() if '"create"' in line][-1]
+        assert {"--image-family=baked-cuda", "--image-project=a-project"} <= set(created)
+        assert "as you asked" in await call_tool(hub, id, "delete_machine")
+
+    # Without allow_project_images, unknown images and image_family are rejected.
+    async with running_hub(tmp_path / "strict", monkeypatch, images={"cuda": {"image": "cuda-12-4-img"}}) as (daemon, hub), daemon.phone() as phone:
+        id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
+        assert "Choose one of: cuda" in await call_tool(hub, id, "start_machine", type="intel", reason="x", image="other")
+        assert "not enabled" in await call_tool(hub, id, "start_machine", type="intel", reason="x", image_family="baked-cuda")
 
 
 def test_the_command_line(tmp_path, cloud):
