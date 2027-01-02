@@ -245,8 +245,10 @@ class ConversationActivity : Activity(), Chat.Listener {
         if (chat.isDeleted) return finish()
         val cwd = intent.getStringExtra(EXTRA_CWD).orEmpty()
         title = clean(chat.title ?: intent.getStringExtra(EXTRA_TITLE) ?: getString(R.string.new_session))
-        actionBar?.subtitle = connectionProblem(app.backend.state.value, chat.agentName)
-            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else clean(cwd.trimEnd('/').substringAfterLast('/'))
+        val place = clean(chat.folder?.ifEmpty { null } ?: cwd.trimEnd('/').substringAfterLast('/'))
+        val status = connectionProblem(app.backend.state.value, chat.agentName)
+            ?: if (chat.question != null) getString(R.string.status_asks) else if (chat.running) getString(R.string.status_running) else null
+        actionBar?.subtitle = listOfNotNull(place.ifEmpty { null }, status).joinToString(" · ")
         findViewById<TextView>(R.id.empty).let {
             it.visibility = if (chat.rows.isEmpty()) View.VISIBLE else View.GONE
             it.text = if (!chat.loading) getString(R.string.conversation_empty) else if (chat.reading) getString(R.string.reading) else fetching()

@@ -105,6 +105,9 @@ class Chat internal constructor(
     /** The name of its agent, or the id for a new conversation; null if we cannot tell. */
     val agentName: String? get() = latest?.agent ?: backend.sessions.value?.find { it.id == id }?.agent ?: agent
 
+    /** Its folder as seen from the root folder the agent is confined to, if known. */
+    val folder: String? get() = latest?.folder ?: backend.sessions.value?.find { it.id == id }?.folder
+
     /** The model and how much it thinks. */
     val model: String? get() {
         val listed = if (conversation.model == null) backend.sessions.value?.find { it.id == id } else null

@@ -750,13 +750,17 @@ function renderChatStatus() {
 
   $("chat-title").textContent = clean(conv.title || "") || (chat.id ? t("untitled") : t("chatNew"));
 
-  const agent = state.sessions.find((s) => s.sessionId === chat.id)?._meta?.agent || chat.agent;
-  let subtitle = clean((chat.cwd || "").replace(/\/+$/, "").split("/").pop() || chat.cwd || "");
-  if (!state.online) subtitle = t("cannotReach");
-  else if (agentStarting(agent)) subtitle = agentStarting(agent);
-  else if (question) subtitle = t("subtitleAsking");
-  else if (conv.running) subtitle = t("subtitleWorking");
-  $("chat-subtitle").textContent = subtitle;
+  const listed = state.sessions.find((s) => s.sessionId === chat.id);
+  const agent = listed?._meta?.agent || chat.agent;
+  const place = listed ? sessionPlace(listed) : clean((chat.cwd || "").replace(/\/+$/, "").split("/").pop() || chat.cwd || "");
+  let status = null;
+  if (!state.online) status = t("cannotReach");
+  else if (agentStarting(agent)) status = agentStarting(agent);
+  else if (question) status = t("subtitleAsking");
+  else if (conv.running) status = t("subtitleWorking");
+  const subtitleEl = $("chat-subtitle");
+  subtitleEl.textContent = [place, status].filter(Boolean).join(" · ");
+  subtitleEl.title = chat.cwd || "";
   $("syncing").classList.toggle("hidden", !(conv.updating && conv.items.length));
 
   $("settings-btn").classList.toggle("hidden", conv.terminal);
