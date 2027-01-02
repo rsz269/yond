@@ -18,6 +18,10 @@
     <string name="status_running">Working</string>
     <string name="working">Working…</string>
     <string name="status_terminal">Open in a terminal</string>
+    <plurals name="shells_running">
+        <item quantity="one">%1$d shell running</item>
+        <item quantity="other">%1$d shells running</item>
+    </plurals>
     <string name="terminal_warning">Read-only: a terminal is using this conversation. What happens there does not show here in real time.</string>
     <string name="refresh">Refresh</string>
     <string name="status_asks">Needs an answer</string>

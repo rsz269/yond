@@ -45,7 +45,7 @@ function folderPlace(f) {
 function isOld(s, nowMs) {
   const t = Date.parse(s.updatedAt || "");
   if (!Number.isFinite(t)) return false;
-  return nowMs - t > OLD_MS && !s._meta?.running && !(s._meta?.pendingPermissions > 0) && !s._meta?.terminal;
+  return nowMs - t > OLD_MS && !s._meta?.running && !(s._meta?.pendingPermissions > 0) && !s._meta?.terminal && !(s._meta?.backgroundShells > 0);
 }
 
 function relativeAge(iso) {
@@ -157,6 +157,8 @@ function renderSessions() {
     const meta = document.createElement("div");
     meta.className = "session-meta";
     const m = s._meta || {};
+    const shells = Number(m.backgroundShells || 0);
+    const shellsText = shells > 0 ? tPlural("shellsRunning", shells) : null;
     let statusText = null;
     if (m.pendingPermissions > 0) {
       statusText = t("statusAsking");
@@ -167,8 +169,11 @@ function renderSessions() {
     } else if (m.terminal) {
       statusText = t("statusTerminal");
       meta.classList.add("terminal");
+    } else if (shellsText) {
+      statusText = `● ${shellsText}`;
+      meta.classList.add("running");
     }
-    const parts = [statusText, m.agent ? clean(m.agent) : null, relativeAge(s.updatedAt)].filter(Boolean);
+    const parts = [statusText, statusText !== `● ${shellsText}` ? shellsText : null, m.agent ? clean(m.agent) : null, relativeAge(s.updatedAt)].filter(Boolean);
     meta.textContent = parts.join(" · ");
 
     body.append(title, folder, meta);
@@ -965,8 +970,9 @@ function renderChatStatus() {
   else if (agentStarting(agent)) status = agentStarting(agent);
   else if (question) status = t("subtitleAsking");
   else if (conv.running) status = t("subtitleWorking");
+  const shellsText = conv.backgroundShells > 0 ? tPlural("shellsRunning", conv.backgroundShells) : null;
   const subtitleEl = $("chat-subtitle");
-  subtitleEl.textContent = [place, status].filter(Boolean).join(" · ");
+  subtitleEl.textContent = [place, status, shellsText].filter(Boolean).join(" · ");
   subtitleEl.title = chat.cwd || "";
   $("syncing").classList.toggle("hidden", !(conv.updating && conv.items.length));
 

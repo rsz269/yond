@@ -21,6 +21,7 @@ data class Session(
     val model: String? = null, // their names
     val thinking: String? = null,
     val terminal: Boolean = false, // whether the agent also has it open in a terminal
+    val backgroundShells: Int = 0, // live background shells running in this session
     val agent: String? = null, // its name
     val updating: Boolean = false, // whether the daemon is reading what has been said elsewhere
     val pendingMessages: List<String>? = null, // message ids of open turns, when known
@@ -39,6 +40,7 @@ data class Session(
             if (model != null) put("model", model)
             if (thinking != null) put("thinking", thinking)
             if (terminal) put("terminal", true)
+            if (backgroundShells > 0) put("backgroundShells", backgroundShells)
             if (agent != null) put("agent", agent)
             if (updating) put("updating", true)
             if (pendingMessages != null) putJsonArray("pendingMessages") { pendingMessages.forEach { add(JsonPrimitive(it)) } }
@@ -62,6 +64,7 @@ data class Session(
                 model = meta.text("model"),
                 thinking = meta.text("thinking"),
                 terminal = meta.text("terminal") == "true",
+                backgroundShells = meta.int("backgroundShells") ?: 0,
                 agent = meta.text("agent"),
                 updating = meta.text("updating") == "true",
                 pendingMessages = meta.list("pendingMessages")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content },

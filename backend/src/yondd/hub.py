@@ -187,6 +187,8 @@ class Hub:
         self._waking: set[str] = set()  # sessions about to be prompted for their cloud machine
         self._tasks: set[asyncio.Task] = set()
         self._terminals: set[str] = set()  # the sessions open in one
+        self._shells: dict[str, int] = {}  # live background shells per session
+        self._loaded_at: dict[str, int] = {}  # epoch ms when we loaded a session
         # The quota is asked for in a session of its own, which nobody gets to see.
         self._usage_session: str | None = store.get_meta("usage_session")
         self._usage_generation = -1  # of the agent that has it open
@@ -284,6 +286,16 @@ class Hub:
     def _look_for_terminals(self) -> set[str]:
         return {id for profile in self.profiles.values() for id in profile.terminals()}
 
+    def _look_for_shells(self) -> dict[str, int]:
+        found: dict[str, int] = {}
+        for profile in self.profiles.values():
+            found.update(profile.shells())
+        for id in list(self._loaded):
+            if id not in found and self._is_loaded(id) and (session := self.store.session(id)):
+                if count := self._profile(session).session_shells(id, self._loaded_at.get(id)):
+                    found[id] = count
+        return found
+
     def _mark(self, session) -> str | None:
         return self._profile(session).marks(session["id"])
 
@@ -306,6 +318,7 @@ class Hub:
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
                 **({"pendingMessages": list(pending)} if pending else {}),
                 **({"terminal": True} if id in self._terminals else {}),
+                **({"backgroundShells": shells} if (shells := self._shells.get(id, 0)) > 0 else {}),
                 **({"updating": True} if id in self._importing else {}),
                 **({"agent": agent} if (agent := self.name(session["agent"])) else {}),
                 **({"model": model} if model else {}),
@@ -621,6 +634,7 @@ class Hub:
         """The running agent has the session now, with settings of its own. Brings back what was chosen."""
         session = self._require(id)
         self._loaded[id] = (self._agent(session).generation, mark)
+        self._loaded_at[id] = int(time.time() * 1000)
         self._keep_config(id, answer)
         chosen = self._profile(session).default | json.loads(session["settings"])
         for option in sorted(chosen, key=lambda name: ORDER.index(name) if name in ORDER else len(ORDER)):
@@ -700,10 +714,12 @@ class Hub:
 
     def _check_terminals(self) -> None:
         before, self._terminals = self._terminals, self._look_for_terminals()
-        for id in before ^ self._terminals:
+        before_shells, self._shells = self._shells, self._look_for_shells()
+        changed_shells = {id for id in set(before_shells) | set(self._shells) if before_shells.get(id, 0) != self._shells.get(id, 0)}
+        for id in (before ^ self._terminals) | changed_shells:
             if self.store.session(id):
                 self._changed(id)
-                if id not in self._terminals and id in self._new_events:  # somebody is looking at it
+                if id in (before - self._terminals) and id in self._new_events:  # somebody is looking at it
                     self._keep(asyncio.create_task(self.open(id)))
 
     def _require(self, id: str):
@@ -720,6 +736,7 @@ class Hub:
     async def _close(self, session) -> None:
         """Has the agent put the session away."""
         self._loaded.pop(session["id"], None)
+        self._loaded_at.pop(session["id"], None)
         try:
             await self._agent(session).request("session/close", {"sessionId": session["id"]}, timeout=10)
         except (RpcError, TimeoutError) as exc:

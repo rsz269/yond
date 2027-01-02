@@ -17,6 +17,8 @@ class Profile:
     on_demand: bool = False  # runs only while it is used
     # What its programs in terminals do with the conversations that we have too: see `terminals`.
     terminals: Callable[[], set[str]] = lambda: set()
+    shells: Callable[[], dict[str, int]] = lambda: {}
+    session_shells: Callable[[str, int | None], int] = lambda id, since_ms: 0
     marks: Callable[[str], str | None] = lambda id: None
     folder: Callable[[str], list[Path]] = lambda id: []  # where it keeps the pictures of a session
     version: Callable[[], object] | None = None  # changes when its list of sessions may have
@@ -51,6 +53,8 @@ def claude_code(adapter: Path) -> Profile:
         home=claude.home,
         on_demand=True,
         terminals=claude.open_sessions,
+        shells=claude.running_shells,
+        session_shells=claude.background_shells,
         marks=claude.fingerprint,
         version=claude.version,
         reads=True,

@@ -12,6 +12,7 @@ import mmap
 import os
 import re
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .sandbox import ConfigError, Home, Sandbox
@@ -35,6 +36,9 @@ _COMPACT_TRAILERS = (
     re.compile(r"\n+If you need specific details from before compaction[\s\S]*$"),
     re.compile(r"\n+(?:Please )?[Cc]ontinue the conversation from where it left (?:it )?off[\s\S]*$"),
 )
+_BG_STARTED = re.compile(r"Command running in background with ID:\s*([A-Za-z0-9_-]+)")
+_BG_ENDED = re.compile(r"<task-id>([A-Za-z0-9_-]+)</task-id>")
+_SHELLS_CACHE: dict[tuple[str, int, int, int | None], int] = {}
 
 
 def folder() -> Path:
@@ -154,18 +158,99 @@ def _cwd(project: Path) -> str | None:
     return None
 
 
-def open_sessions(sessions: Path | None = None) -> set[str]:
-    """Each running `claude` says in a file which conversation it has. Ours does so elsewhere."""
-    found = set()
+def _open_session_starts(sessions: Path | None = None) -> dict[str, int | None]:
+    """Each running `claude` says in a file which conversation it has and when it started. Ours does so elsewhere."""
+    found: dict[str, int | None] = {}
     for file in (sessions or folder() / "sessions").glob("*.json"):
         try:
             about = json.loads(file.read_text())
             # Its number may since have gone to another process, but not with the same start.
             started = Path("/proc", str(int(about["pid"])), "stat").read_text().rsplit(")", 1)[1].split()[19]
             if started == str(about.get("procStart", started)):
-                found.add(about["sessionId"])
+                since = about.get("startedAt")
+                found[about["sessionId"]] = int(since) if isinstance(since, int | float) else None
         except OSError, ValueError, KeyError, TypeError, IndexError:
             continue
+    return found
+
+
+def open_sessions(sessions: Path | None = None) -> set[str]:
+    """Each running `claude` says in a file which conversation it has. Ours does so elsewhere."""
+    return set(_open_session_starts(sessions))
+
+
+def background_shells(id: str, since_ms: int | None = None, projects: Path | None = None) -> int:
+    """How many background shells started since `since_ms` are still running in this Claude conversation."""
+    file = _file(id, projects or folder() / "projects")
+    if not file:
+        return 0
+    try:
+        st = file.stat()
+    except OSError:
+        return 0
+    key = (str(file), st.st_mtime_ns, st.st_size, since_ms)
+    if key in _SHELLS_CACHE:
+        return _SHELLS_CACHE[key]
+    since_iso = (
+        datetime.fromtimestamp(since_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        if since_ms is not None
+        else None
+    )
+    running: set[str] = set()
+    try:
+        with open(file, "rb") as opened:
+            for line in opened:
+                has_start = b"Command running in background with ID:" in line
+                has_end = b"<task-notification>" in line and b"<task-id>" in line
+                has_stop = b'"TaskStop"' in line
+                if not (has_start or has_end or has_stop):
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if has_start:
+                    ts = record.get("timestamp")
+                    if since_iso and isinstance(ts, str) and ts < since_iso:
+                        continue
+                    content = (record.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, dict) and block.get("type") == "tool_result":
+                                text = block.get("content")
+                                if isinstance(text, str):
+                                    for m in _BG_STARTED.finditer(text):
+                                        running.add(m.group(1))
+                if has_end:
+                    text = record.get("content")
+                    if not isinstance(text, str):
+                        msg_content = (record.get("message") or {}).get("content")
+                        text = msg_content if isinstance(msg_content, str) else ""
+                    for m in _BG_ENDED.finditer(text):
+                        running.discard(m.group(1))
+                if has_stop:
+                    content = (record.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "TaskStop":
+                                tid = (block.get("input") or {}).get("task_id")
+                                if isinstance(tid, str):
+                                    running.discard(tid)
+    except OSError:
+        return 0
+    if len(_SHELLS_CACHE) > 64:
+        _SHELLS_CACHE.clear()
+    count = len(running)
+    _SHELLS_CACHE[key] = count
+    return count
+
+
+def running_shells(sessions: Path | None = None, projects: Path | None = None) -> dict[str, int]:
+    """For each open terminal Claude session with live background shells, how many are running."""
+    found: dict[str, int] = {}
+    for sid, since_ms in _open_session_starts(sessions).items():
+        if count := background_shells(sid, since_ms=since_ms, projects=projects):
+            found[sid] = count
     return found
 
 

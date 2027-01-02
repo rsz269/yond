@@ -372,3 +372,56 @@ async def test_migrates_stored_compactions_and_handles_live_updates(daemon):
             ("tool_call_update", "Compacted conversation", "completed"),
         ]
         assert added[-1]["content"][0]["content"]["text"] == "Done."
+
+
+def test_background_shells(tmp_path):
+    projects = tmp_path / "projects"
+    proj = projects / "-home-robert-prj-navia"
+    proj.mkdir(parents=True)
+    sid = "8dfaebd0-addf-4c13-b775-5ceaa1e57e1d"
+    file = proj / f"{sid}.jsonl"
+
+    lines = [
+        # Old background shell before current process started (should be ignored when since_ms is set)
+        json.dumps({
+            "type": "user",
+            "timestamp": "2027-01-01T10:00:00.000Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "content": "Command running in background with ID: bold11111. Output is being written to: /tmp/x"}]},
+        }),
+        # Two shells started after process started
+        json.dumps({
+            "type": "user",
+            "timestamp": "2027-01-02T13:59:17.558Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "content": "Command running in background with ID: b1zz1tnjl. Output..."}]},
+        }),
+        json.dumps({
+            "type": "user",
+            "timestamp": "2027-01-02T13:59:18.000Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "content": "Command running in background with ID: bx8x5ek3g. Output..."}]},
+        }),
+    ]
+    file.write_text("\n".join(lines) + "\n")
+
+    # 2027-01-02T12:00:00Z in ms
+    since_ms = 1798891200000
+    assert claude.background_shells(sid, since_ms=since_ms, projects=projects) == 2
+    assert claude.background_shells(sid, since_ms=None, projects=projects) == 3
+
+    # One finishes via <task-notification>
+    lines.append(json.dumps({
+        "type": "queue-operation",
+        "operation": "enqueue",
+        "timestamp": "2027-01-02T14:34:53.549Z",
+        "content": "<task-notification>\n<task-id>b1zz1tnjl</task-id>\n<status>completed</status>\n</task-notification>",
+    }))
+    file.write_text("\n".join(lines) + "\n")
+    assert claude.background_shells(sid, since_ms=since_ms, projects=projects) == 1
+
+    # Second stopped via TaskStop
+    lines.append(json.dumps({
+        "type": "assistant",
+        "timestamp": "2027-01-02T14:35:00.000Z",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "TaskStop", "input": {"task_id": "bx8x5ek3g"}}]},
+    }))
+    file.write_text("\n".join(lines) + "\n")
+    assert claude.background_shells(sid, since_ms=since_ms, projects=projects) == 0

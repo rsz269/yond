@@ -74,6 +74,7 @@ export class Conversation {
     this.model = null;
     this.thinking = null;
     this.terminal = false;
+    this.backgroundShells = 0;
     this.updating = false; // yondd is reading what has been said elsewhere
     this.coalesce = true;
     this.running = false;
@@ -184,6 +185,7 @@ export class Conversation {
     this.model = meta.model ?? null;
     this.thinking = meta.thinking ?? null;
     this.terminal = Boolean(meta.terminal);
+    this.backgroundShells = Number(meta.backgroundShells || 0);
     this.updating = Boolean(meta.updating);
     const nextCoalesce = meta.coalesce !== false;
     if (this.coalesce !== nextCoalesce) {

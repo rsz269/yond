@@ -20,6 +20,12 @@
     <string name="status_running">Pracuje</string>
     <string name="working">Pracuje…</string>
     <string name="status_terminal">Otwarta w terminalu</string>
+    <plurals name="shells_running">
+        <item quantity="one">%1$d powłoka w tle</item>
+        <item quantity="few">%1$d powłoki w tle</item>
+        <item quantity="many">%1$d powłok w tle</item>
+        <item quantity="other">%1$d powłok w tle</item>
+    </plurals>
     <string name="terminal_warning">Tylko do odczytu: tej rozmowy używa terminal. Zmiany stamtąd nie pojawiają się tu na żywo.</string>
     <string name="refresh">Odśwież</string>
     <string name="status_asks">Wymaga odpowiedzi</string>

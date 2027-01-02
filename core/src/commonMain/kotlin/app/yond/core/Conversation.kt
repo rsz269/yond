@@ -133,6 +133,10 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
     var terminal = false
         private set
 
+    /** Live background shells running in this session. */
+    var backgroundShells = 0
+        private set
+
     /** Whether consecutive tool calls are grouped into a summary row. */
     var coalesce = true
         private set
@@ -219,6 +223,7 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
                 model = update.session.model
                 thinking = update.session.thinking
                 terminal = update.session.terminal
+                backgroundShells = update.session.backgroundShells
                 if (coalesce != update.session.coalesce) touch(0)
                 coalesce = update.session.coalesce
                 if (cwd != update.session.cwd) touch(0)

@@ -97,6 +97,7 @@ class Chat internal constructor(
     val title: String? get() = conversation.title
     /** Whether a terminal has it open. Until that closes, we can only read. */
     val terminal: Boolean get() = conversation.terminal
+    val backgroundShells: Int get() = conversation.backgroundShells
     val context: Context? get() = conversation.context
 
     /** What is left of the quota; empty until we know. */

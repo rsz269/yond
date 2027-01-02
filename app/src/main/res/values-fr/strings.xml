@@ -18,6 +18,10 @@
     <string name="status_running">En cours</string>
     <string name="working">En cours…</string>
     <string name="status_terminal">Ouverte dans un terminal</string>
+    <plurals name="shells_running">
+        <item quantity="one">%1$d shell en cours</item>
+        <item quantity="other">%1$d shells en cours</item>
+    </plurals>
     <string name="terminal_warning">Lecture seule : un terminal utilise cette conversation. Ce qui s’y passe n’apparaît pas ici en temps réel.</string>
     <string name="refresh">Actualiser</string>
     <string name="status_asks">En attente de réponse</string>

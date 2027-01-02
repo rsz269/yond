@@ -38,19 +38,22 @@ class SessionAdapter(private val onOpen: (Session) -> Unit, private val onHold: 
             val context = itemView.context
             title.text = session.title?.let(::clean)?.replace('\n', ' ')?.ifBlank { null } ?: context.getString(R.string.untitled)
             folder.text = session.place
+            val shells = if (session.backgroundShells > 0) context.resources.getQuantityString(R.plurals.shells_running, session.backgroundShells, session.backgroundShells) else null
             val status = when {
                 session.pendingPermissions > 0 -> R.string.status_asks
                 session.running -> R.string.status_running
                 session.terminal -> R.string.status_terminal
                 else -> null
             }
-            activity.text = listOfNotNull(status?.let { "● " + context.getString(it) }, session.agent?.let(::clean), age(session.updatedAt)).joinToString(" · ")
+            val lead = status?.let { "● " + context.getString(it) } ?: shells?.let { "● $it" }
+            activity.text = listOfNotNull(lead, if (status != null) shells else null, session.agent?.let(::clean), age(session.updatedAt)).joinToString(" · ")
             activity.setTextColor(
                 context.getColor(
-                    when (status) {
-                        R.string.status_asks -> R.color.warning
-                        R.string.status_running -> R.color.accent
-                        R.string.status_terminal -> R.color.added
+                    when {
+                        status == R.string.status_asks -> R.color.warning
+                        status == R.string.status_running -> R.color.accent
+                        status == R.string.status_terminal -> R.color.added
+                        shells != null -> R.color.accent
                         else -> R.color.dim
                     },
                 ),
