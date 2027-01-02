@@ -18,8 +18,7 @@ import app.yond.core.clean
 fun Activity.show(layout: Int, list: Int = 0) {
     WindowCompat.enableEdgeToEdge(window)
     setContentView(layout)
-    val toolbar = findViewById<View>(R.id.toolbar)
-    val barHeight = toolbar.minimumHeight
+    val bar = findViewById<View>(R.id.bar)
     setActionBar(findViewById(R.id.toolbar))
     val under = if (list != 0) findViewById<View>(list) else null
     ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { root, insets ->
@@ -27,8 +26,7 @@ fun Activity.show(layout: Int, list: Int = 0) {
             WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime(),
         )
         root.updatePadding(bars.left, 0, bars.right, if (under == null) bars.bottom else 0)
-        toolbar.minimumHeight = barHeight + bars.top
-        toolbar.updatePadding(top = bars.top)
+        bar.updatePadding(top = bars.top)
         under?.updatePadding(bottom = bars.bottom)
         WindowInsetsCompat.CONSUMED
     }
