@@ -13,8 +13,9 @@
     <color name="added">#1B7F3B</color>
     <color name="removed">#C92A2A</color>
     <color name="warning">#9A5B00</color>
-    <color name="action">#54687F</color>
-    <color name="action_going">#8A6A42</color>
-    <color name="action_failed">#9E5353</color>
+    <color name="action">#A6C0DE</color>
+    <color name="action_going">#D2B289</color>
+    <color name="action_failed">#DFA3A3</color>
+    <color name="action_result">#B5B7BC</color>
     <color name="icon_background">#14161C</color>
 </resources>
