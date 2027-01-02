@@ -113,6 +113,9 @@ Agents can start Google Cloud machines, for example to measure on another proces
     disk = 100                                        # optional minimum boot disk size in GB
     about = "Ubuntu 24.04 with CUDA 12.4"
 
+    [machines.folders.my-gpu-project]                 # optional per-folder overrides (relative to `root` or full path)
+    allow_project_images = true                       # can also override `hours`, `max_hours`, `types`, and `images`
+
 `yondd` runs `gcloud` with your login, which the agents do not get. They get MCP tools from it: `list_machine_types`,
 `start_machine`, `machine_status` and `delete_machine`. Conversations opened from then on have them.
 

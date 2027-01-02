@@ -133,7 +133,7 @@ needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubble
 
 
 @asynccontextmanager
-async def running_hub(tmp_path, monkeypatch, **extra_config):
+async def running_hub(tmp_path, monkeypatch, *, root=None, **extra_config):
     """Hub + Machines + WebServer in-process, without bubblewrap."""
     monkeypatch.setenv("FAKE_AGENT_STATE", str(tmp_path / "agent.json"))
     config = Config.parse(
@@ -144,7 +144,8 @@ async def running_hub(tmp_path, monkeypatch, **extra_config):
             "max_hours": 4,
             "types": {"intel": {"machine": "big-1", "zone": "zone-a", "about": "Fast"}},
             **extra_config,
-        }
+        },
+        root=root,
     )
     data = tmp_path / "data"
     data.mkdir(parents=True, exist_ok=True)
@@ -437,6 +438,10 @@ def test_configuration():
         {"images": {"a": {"image": "x", "disk": 0}}},
         {"images": {"a": {"image": "x", "disk": True}}},
         {"images": {"bad name": {"image": "x"}}},
+        {"folders": "bad"},
+        {"folders": {"a": {"allow_project_images": "yes"}}},
+        {"folders": {"a": {"hours": 99}}},
+        {"folders": {"a": {"unknown": 1}}},
     ):
         with pytest.raises(ConfigError):
             Config.parse(good | bad)
@@ -509,6 +514,51 @@ async def test_custom_images(tmp_path, cloud, monkeypatch):
         id = (await phone.call("session/new", cwd=str(daemon.project)))["session"]["sessionId"]
         assert "Choose one of: cuda" in await call_tool(hub, id, "start_machine", type="intel", reason="x", image="other")
         assert "not enabled" in await call_tool(hub, id, "start_machine", type="intel", reason="x", image_family="baked-cuda")
+
+
+async def test_folder_overrides(tmp_path, cloud, monkeypatch):
+    """[machines.folders.<name>] overrides apply only to sessions in that folder (and its subfolders)."""
+    root = tmp_path / "prj"
+    gpu_dir = root / "gpu-proj" / "sub"
+    other_dir = root / "other-proj"
+    gpu_dir.mkdir(parents=True)
+    other_dir.mkdir(parents=True)
+    (cloud.path / "images.json").write_text(json.dumps([{"name": "baked-gpu-1", "family": "baked-gpu"}]))
+
+    folders = {
+        "gpu-proj": {
+            "allow_project_images": True,
+            "max_hours": 6,
+            "types": {"gpu": {"machine": "g2-standard-4", "zone": "zone-b", "about": "L4"}},
+            "images": {"optix": {"image": "optix-img", "disk": 80}},
+        }
+    }
+    async with running_hub(tmp_path, monkeypatch, root=root, folders=folders) as (daemon, hub), daemon.phone() as phone:
+        gpu_id = (await phone.call("session/new", cwd=str(gpu_dir)))["session"]["sessionId"]
+        other_id = (await phone.call("session/new", cwd=str(other_dir)))["session"]["sessionId"]
+        await phone.call("_yond/session/subscribe", sessionId=gpu_id)
+
+        # other-proj does not see gpu type, optix preset, or project images.
+        other_list = await call_tool(hub, other_id, "list_machine_types")
+        assert "gpu:" not in other_list and "baked-gpu-1" not in other_list and "optix:" not in other_list
+        assert "not enabled" in await call_tool(hub, other_id, "start_machine", type="intel", reason="x", image="baked-gpu-1")
+        assert "No such" not in (err := await call_tool(hub, other_id, "start_machine", type="gpu", reason="x")) and err.startswith("! ")
+
+        # gpu-proj/sub inherits gpu-proj overrides.
+        gpu_list = await call_tool(hub, gpu_id, "list_machine_types")
+        assert "gpu: g2-standard-4 in zone-b. L4" in gpu_list
+        assert "optix: optix-img in a-project" in gpu_list
+        assert "baked-gpu-1 (family: baked-gpu)" in gpu_list
+        assert "6 hours at most" in gpu_list
+
+        starting = asyncio.create_task(call_tool(hub, gpu_id, "start_machine", type="gpu", hours=5, reason="train", image="baked-gpu-1"))
+        asked = await phone.update(gpu_id, "_yond/permission_requested")
+        assert asked["toolCall"]["title"] == "Start a cloud machine for up to 5 hours: gpu (g2-standard-4, image: baked-gpu-1). train"
+        await phone.call("_yond/permission/answer", sessionId=gpu_id, requestId=asked["requestId"], optionId="yes")
+        assert "is ready" in await starting
+        created = [json.loads(line) for line in cloud.log().splitlines() if '"create"' in line][-1]
+        assert {"--machine-type=g2-standard-4", "--zone=zone-b", "--image=baked-gpu-1", "--max-run-duration=18000s"} <= set(created)
+        assert "as you asked" in await call_tool(hub, gpu_id, "delete_machine")
 
 
 def test_the_command_line(tmp_path, cloud):

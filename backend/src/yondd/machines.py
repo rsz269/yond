@@ -23,7 +23,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -123,6 +123,35 @@ class Image:
 
 
 @dataclass(frozen=True)
+class FolderOverride:
+    allow_project_images: bool | None = None
+    hours: float | None = None
+    max_hours: float | None = None
+    types: dict[str, Kind] = field(default_factory=dict)
+    images: dict[str, Image] = field(default_factory=dict)
+
+
+def _validate_kind(kind: Kind) -> None:
+    for name, value in vars(kind).items():
+        if name != "about" and not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", str(value)):
+            raise ValueError(f"{name} = {value!r}")
+
+
+def _validate_images(images: dict[str, Image]) -> None:
+    for alias, img in images.items():
+        if not alias or any(ch.isspace() for ch in alias):
+            raise ValueError(f"image alias = {alias!r}")
+        if bool(img.image) == bool(img.image_family):
+            raise ValueError(f"image {alias!r} must set exactly one of `image` or `image_family`")
+        for field_name, pattern in (("image", r"[a-z0-9][a-z0-9.-]*"), ("image_family", r"[a-z0-9][a-z0-9.-]*"), ("image_project", r"[a-z0-9][a-z0-9.:-]*")):
+            val = getattr(img, field_name)
+            if val is not None and (not isinstance(val, str) or not re.fullmatch(pattern, val)):
+                raise ValueError(f"{field_name} = {val!r}")
+        if img.disk is not None and (isinstance(img.disk, bool) or not isinstance(img.disk, int) or img.disk <= 0):
+            raise ValueError(f"disk = {img.disk!r}")
+
+
+@dataclass(frozen=True)
 class Config:
     project: str
     kinds: dict[str, Kind]
@@ -131,38 +160,86 @@ class Config:
     max_hours: float = 8
     images: dict[str, Image] = field(default_factory=dict)
     allow_project_images: bool = False
+    folders: dict[str, FolderOverride] = field(default_factory=dict)
+    root: Path | None = None  # sandbox root, for resolving relative folder overrides
 
     @classmethod
-    def parse(cls, given: dict) -> Config:
+    def parse(cls, given: dict, *, root: Path | None = None) -> Config:
         """From the configuration's [machines]."""
         try:
+            given = dict(given)
             kinds = {name: Kind(**kind) for name, kind in given.pop("types").items()}
             images = {name: Image(**img) for name, img in given.pop("images", {}).items()}
-            config = cls(kinds=kinds, images=images, **given)
+            raw_folders = given.pop("folders", {})
+            if not isinstance(raw_folders, dict):
+                raise ValueError("`folders` has to be a table")
+            folders: dict[str, FolderOverride] = {}
+            for folder_name, raw in raw_folders.items():
+                if not isinstance(folder_name, str) or not folder_name.strip() or not isinstance(raw, dict):
+                    raise ValueError(f"folder override {folder_name!r} has to be a table")
+                entry = dict(raw)
+                f_types = {name: Kind(**kind) for name, kind in entry.pop("types", {}).items()}
+                f_images = {name: Image(**img) for name, img in entry.pop("images", {}).items()}
+                override = FolderOverride(types=f_types, images=f_images, **entry)
+                if override.allow_project_images is not None and not isinstance(override.allow_project_images, bool):
+                    raise ValueError(f"folders.{folder_name}.allow_project_images has to be true or false")
+                for kind in f_types.values():
+                    _validate_kind(kind)
+                _validate_images(f_images)
+                folders[folder_name] = override
+            config = cls(kinds=kinds, images=images, folders=folders, root=root, **given)
             if not isinstance(config.allow_project_images, bool):
                 raise ValueError("`allow_project_images` has to be true or false")
             for kind in kinds.values():  # all of these end up in gcloud's command line
-                for name, value in vars(kind).items():
-                    if name != "about" and not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", str(value)):
-                        raise ValueError(f"{name} = {value!r}")
-            for alias, img in images.items():
-                if not alias or any(ch.isspace() for ch in alias):
-                    raise ValueError(f"image alias = {alias!r}")
-                if bool(img.image) == bool(img.image_family):
-                    raise ValueError(f"image {alias!r} must set exactly one of `image` or `image_family`")
-                for field_name, pattern in (("image", r"[a-z0-9][a-z0-9.-]*"), ("image_family", r"[a-z0-9][a-z0-9.-]*"), ("image_project", r"[a-z0-9][a-z0-9.:-]*")):
-                    val = getattr(img, field_name)
-                    if val is not None and (not isinstance(val, str) or not re.fullmatch(pattern, val)):
-                        raise ValueError(f"{field_name} = {val!r}")
-                if img.disk is not None and (isinstance(img.disk, bool) or not isinstance(img.disk, int) or img.disk <= 0):
-                    raise ValueError(f"disk = {img.disk!r}")
+                _validate_kind(kind)
+            _validate_images(images)
             if not kinds or not re.fullmatch(r"[a-z0-9][a-z0-9.:-]*", config.project) or not 0 < config.hours <= config.max_hours <= 24:
                 raise ValueError("`project`, `types`, `hours` and `max_hours` (up to 24) have to make sense")
+            for folder_name, override in folders.items():
+                h = config.hours if override.hours is None else override.hours
+                mh = config.max_hours if override.max_hours is None else override.max_hours
+                if isinstance(h, bool) or isinstance(mh, bool) or not 0 < h <= mh <= 24:
+                    raise ValueError(f"folders.{folder_name}: `hours` and `max_hours` (up to 24) have to make sense")
             if not Path(config.ssh_agent).is_absolute():
                 raise ValueError("`ssh_agent` has to be the full path of a socket")
         except (TypeError, ValueError, KeyError, AttributeError) as exc:
             raise ConfigError(f"[machines] in the configuration is wrong: {exc}; see backend/README.md") from None
         return config
+
+    def for_cwd(self, cwd: str | None) -> Config:
+        """Applies any matching [machines.folders.<name>] overrides, from shallowest to deepest."""
+        if not cwd or not self.folders:
+            return self
+        target = Path(os.path.normpath(cwd)).resolve()
+        matched: list[tuple[int, FolderOverride]] = []
+        for name, override in self.folders.items():
+            expanded = Path(name).expanduser()
+            if expanded.is_absolute():
+                base = Path(os.path.normpath(expanded)).resolve()
+                if target.is_relative_to(base):
+                    matched.append((len(base.parts), override))
+            elif self.root is not None:
+                base = Path(os.path.normpath(self.root / name)).resolve()
+                if target.is_relative_to(base):
+                    matched.append((len(base.parts), override))
+            else:
+                rel = Path(os.path.normpath(name)).parts
+                if len(rel) <= len(target.parts) and target.parts[-len(rel) :] == rel:
+                    matched.append((len(rel), override))
+        if not matched:
+            return self
+        matched.sort(key=lambda item: item[0])
+        cfg = self
+        for _, ov in matched:
+            cfg = replace(
+                cfg,
+                allow_project_images=cfg.allow_project_images if ov.allow_project_images is None else ov.allow_project_images,
+                hours=cfg.hours if ov.hours is None else ov.hours,
+                max_hours=cfg.max_hours if ov.max_hours is None else ov.max_hours,
+                kinds=cfg.kinds | ov.types if ov.types else cfg.kinds,
+                images=cfg.images | ov.images if ov.images else cfg.images,
+            )
+        return cfg
 
 
 def is_ours(call: dict) -> bool:
@@ -429,9 +506,10 @@ class Machines:
 
     async def _create(self) -> None:
         state = self._state
-        name, zone, kind = state["name"], f"--zone={state['zone']}", self.config.kinds.get(state["kind"])
+        name, zone = state["name"], f"--zone={state['zone']}"
+        kind = self._config_for(state.get("session")).kinds.get(state["kind"])
         if not state.get("created"):
-            if not kind:
+            if not kind and not state.get("disk_type"):
                 raise MachineError("The configuration has changed.")
             await self._forget_key()
             await self._run([_program("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(self._key)])
@@ -440,10 +518,11 @@ class Machines:
             image_arg = state.get("image_arg") or f"--image-family={kind.image}"
             image_project = state.get("image_project") or kind.image_project
             disk = state.get("disk") or kind.disk
+            disk_type = state.get("disk_type") or kind.disk_type
             try:
                 await self._gcloud(
-                    "create", name, zone, f"--machine-type={kind.machine}", image_arg, f"--image-project={image_project}",
-                    f"--boot-disk-size={disk}GB", f"--boot-disk-type={kind.disk_type}", "--boot-disk-auto-delete",
+                    "create", name, zone, f"--machine-type={state['machine']}", image_arg, f"--image-project={image_project}",
+                    f"--boot-disk-size={disk}GB", f"--boot-disk-type={disk_type}", "--boot-disk-auto-delete",
                     f"--max-run-duration={round(state['hours'] * 3600)}s", "--instance-termination-action=DELETE",
                     "--no-service-account", "--no-scopes", f"--labels={LABEL}=1",
                     "--metadata=enable-guest-attributes=TRUE", f"--metadata-from-file=ssh-keys={metadata}",
@@ -552,31 +631,34 @@ class Machines:
             return {"jsonrpc": "2.0", "id": message["id"], "error": exc.to_json()}
         return {"jsonrpc": "2.0", "id": message["id"], "result": result}
 
+    def _config_for(self, session: str | None) -> Config:
+        found = self.store.session(session) if session else None
+        return self.config.for_cwd(found["cwd"] if found else None)
+
     async def _call(self, tool: str | None, args: dict, session: str) -> str:
+        cfg = self._config_for(session)
         match tool:
             case "list_machine_types":
-                lines = [
-                    f"- {name}: {kind.machine} in {kind.zone}" + (f". {kind.about}" if kind.about else "") for name, kind in self.config.kinds.items()
-                ]
-                lines.append(f"For {_hours(self.config.hours)} unless you say otherwise, and {_hours(self.config.max_hours)} at most.")
-                if self.config.images:
+                lines = [f"- {name}: {kind.machine} in {kind.zone}" + (f". {kind.about}" if kind.about else "") for name, kind in cfg.kinds.items()]
+                lines.append(f"For {_hours(cfg.hours)} unless you say otherwise, and {_hours(cfg.max_hours)} at most.")
+                if cfg.images:
                     lines.append("")
                     lines.append("Configured images (pass as `image`):")
-                    for name, img in self.config.images.items():
+                    for name, img in cfg.images.items():
                         target = img.image or f"family {img.image_family}"
-                        proj = img.image_project or self.config.project
+                        proj = img.image_project or cfg.project
                         lines.append(f"- {name}: {target} in {proj}" + (f". {img.about}" if img.about else ""))
-                if self.config.allow_project_images:
+                if cfg.allow_project_images:
                     project_images = await self._list_project_images()
                     lines.append("")
                     if project_images:
-                        lines.append(f"Custom images in {self.config.project} (pass `image` or `image_family`):")
+                        lines.append(f"Custom images in {cfg.project} (pass `image` or `image_family`):")
                         for each in project_images:
                             fam = f" (family: {each['family']})" if each.get("family") else ""
                             desc = f". {each['description']}" if each.get("description") else ""
                             lines.append(f"- {each['name']}{fam}{desc}")
                     else:
-                        lines.append(f"Custom images in {self.config.project} are allowed via `image` or `image_family`.")
+                        lines.append(f"Custom images in {cfg.project} are allowed via `image` or `image_family`.")
                 return "\n".join(lines)
             case "start_machine":
                 self._start(args, session)
@@ -613,7 +695,7 @@ class Machines:
             log.warning("could not list project images: %s", exc)
             return []
 
-    def _resolve_image(self, kind: Kind, args: dict) -> tuple[str, str, int, str | None]:
+    def _resolve_image(self, cfg: Config, kind: Kind, args: dict) -> tuple[str, str, int, str | None]:
         """Returns `(image_arg, image_project, disk_gb, image_label)` for gcloud create."""
         image, family = args.get("image"), args.get("image_family")
         if image is not None and family is not None:
@@ -623,33 +705,34 @@ class Machines:
         if image is not None:
             if not isinstance(image, str) or not image.strip():
                 raise MachineError("`image` has to be a non-empty string.")
-            if preset := self.config.images.get(image):
+            if preset := cfg.images.get(image):
                 arg = f"--image={preset.image}" if preset.image else f"--image-family={preset.image_family}"
-                project = preset.image_project or self.config.project
+                project = preset.image_project or cfg.project
                 disk = max(kind.disk, preset.disk) if preset.disk else kind.disk
                 return arg, project, disk, image
-            if self.config.allow_project_images:
+            if cfg.allow_project_images:
                 if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", image):
                     raise MachineError(f"Invalid image name: {image!r}")
-                return f"--image={image}", self.config.project, kind.disk, image
-            if self.config.images:
-                raise MachineError(f"There is no such image. Choose one of: {', '.join(self.config.images)}")
+                return f"--image={image}", cfg.project, kind.disk, image
+            if cfg.images:
+                raise MachineError(f"There is no such image. Choose one of: {', '.join(cfg.images)}")
             raise MachineError("Custom images are not enabled in yondd's configuration.")
-        if not self.config.allow_project_images:
+        if not cfg.allow_project_images:
             raise MachineError("Custom project image families are not enabled in yondd's configuration.")
         if not isinstance(family, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", family):
             raise MachineError(f"Invalid image family: {family!r}")
-        return f"--image-family={family}", self.config.project, kind.disk, f"family:{family}"
+        return f"--image-family={family}", cfg.project, kind.disk, f"family:{family}"
 
     def _start(self, args: dict, session: str) -> None:
-        kind, hours, reason = self.config.kinds.get(str(args.get("type"))), args.get("hours", self.config.hours), args.get("reason")
+        cfg = self._config_for(session)
+        kind, hours, reason = cfg.kinds.get(str(args.get("type"))), args.get("hours", cfg.hours), args.get("reason")
         if not kind:
-            raise MachineError(f"There is no such type. Choose one of: {', '.join(self.config.kinds)}")
-        if isinstance(hours, bool) or not isinstance(hours, int | float) or not 0.25 <= hours <= self.config.max_hours:
-            raise MachineError(f"`hours` has to be a number from 0.25 to {self.config.max_hours:g}.")
+            raise MachineError(f"There is no such type. Choose one of: {', '.join(cfg.kinds)}")
+        if isinstance(hours, bool) or not isinstance(hours, int | float) or not 0.25 <= hours <= cfg.max_hours:
+            raise MachineError(f"`hours` has to be a number from 0.25 to {cfg.max_hours:g}.")
         if not isinstance(reason, str) or not reason.strip():
             raise MachineError("Say in `reason` what it is for. The user decides by that.")
-        image_arg, image_project, disk, image_label = self._resolve_image(kind, args)
+        image_arg, image_project, disk, image_label = self._resolve_image(cfg, kind, args)
         if self.status != "ended":
             raise MachineError("There can be only one machine at a time. " + self._describe(session))
         if self._leaving:
@@ -664,6 +747,7 @@ class Machines:
             "image_arg": image_arg,
             "image_project": image_project,
             "disk": disk,
+            "disk_type": kind.disk_type,
             **({"image_label": image_label} if image_label else {}),
         }
         self._tell(status="asking", reason=" ".join(reason.split())[:200], name=f"yond-{id.hex[:10]}", request=str(id))

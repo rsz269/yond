@@ -157,7 +157,7 @@ class Hub:
         self.mcp_url: str | None = None  # where that is; without, they get none
         self.machines: machines.Machines | None = None
         if sandbox and sandbox.machines:
-            config = machines.Config.parse(dict(sandbox.machines))
+            config = machines.Config.parse(dict(sandbox.machines), root=sandbox.root)
             self.machines = machines.Machines(
                 config, store, sandbox.data, self._ask_about_machine, self._wake_for_machine, goes_on=before is not None
             )
