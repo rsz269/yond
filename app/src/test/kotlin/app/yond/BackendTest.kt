@@ -275,11 +275,27 @@ class BackendTest {
             chat.release(done = true)
 
             val unused = backend.chat(null, path)
-            delay(50) // until it is connected
-            unused.loadSettings()
-            until("another") { unused.settings != null && backend.sessions.value.orEmpty().size == 2 }
+            until("another") { unused.id != null && backend.sessions.value.orEmpty().size == 2 }
             unused.release(done = true)
-            until("it to go") { backend.sessions.value.orEmpty().map { it.id } == listOf(chat.id) }
+            delay(100)
+            // A new thread stays even if closed before sending the first message.
+            assertEquals(setOf(chat.id, unused.id), backend.sessions.value.orEmpty().map { it.id }.toSet())
+        }
+    }
+
+    @Test fun renaming() {
+        daemon.start()
+        app(pair = true) { backend ->
+            backend.setWanted(true)
+            val chat = backend.chat(null, path)
+            until("started") { chat.id != null }
+            chat.rename("My thread")
+            until("renamed") { chat.title == "My thread" && backend.sessions.value?.any { it.id == chat.id && it.title == "My thread" } == true }
+            chat.send("hello")
+            until("answered") { chat.texts() == listOf("> hello", "you said hello") && !chat.running }
+            assertEquals("My thread", chat.title)
+            backend.rename(chat.id!!, "Updated title")
+            until("updated") { chat.title == "Updated title" }
         }
     }
 

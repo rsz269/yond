@@ -8,10 +8,15 @@ sealed interface Item
 
 class Message internal constructor(val role: Role, internal val messageId: String?) : Item {
     enum class Role { USER, AGENT, THOUGHT }
+    enum class Status { PENDING, PROCESSED, NONE }
 
     /** Those that came with it, not those it links to. */
     var pictures: List<Picture> = emptyList()
         internal set
+
+    var status: Status = if (role == Role.USER) Status.PENDING else Status.NONE
+        internal set
+    internal var seq: Long = 0L
 
     private val parts = StringBuilder()
     private var whole: String? = ""
@@ -120,7 +125,12 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
         private set
     var running = false
         private set(value) {
-            if (field != value) touch(list.indexOfFirst { it is ToolCall && it.status <= ToolCall.Status.RUNNING })
+            if (field != value) touch(
+                list.indexOfFirst {
+                    (it is ToolCall && it.status <= ToolCall.Status.RUNNING) ||
+                        (it is Message && it.role == Message.Role.USER && it.status == Message.Status.PENDING)
+                },
+            )
             field = value
         }
     var lastSeq = 0L
@@ -151,6 +161,13 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
     }
 
     fun relative(path: String): String = cwd?.let { if (path.startsWith("$it/")) path.removePrefix("$it/") else null } ?: path
+
+    /** Whether a user message is waiting for the agent, processed by it, or neither (e.g. cancelled). */
+    fun messageStatus(message: Message): Message.Status = when {
+        message.role != Message.Role.USER -> Message.Status.NONE
+        message.status == Message.Status.PENDING -> if (running) Message.Status.PENDING else Message.Status.PROCESSED
+        else -> message.status
+    }
 
     /** Whether the user's message with this id has arrived. */
     fun has(messageId: String) = messageId in messageIds
@@ -198,6 +215,17 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
                     }
                 }
             }
+            val pending = it.pendingMessages?.toHashSet() ?: if (it.running) null else emptySet()
+            if (pending != null) {
+                list.forEachIndexed { i, item ->
+                    if (item is Message && item.role == Message.Role.USER && item.seq <= it.lastSeq && item.status == Message.Status.PENDING) {
+                        if (item.messageId == null || item.messageId !in pending) {
+                            item.status = Message.Status.PROCESSED
+                            touch(i)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -241,6 +269,28 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
             }
             "_yond/turn_ended" -> {
                 val reason = data.text("stopReason") ?: "error"
+                val messageId = data.text("messageId")
+                val doneStatus = if (reason == "end_turn") Message.Status.PROCESSED else Message.Status.NONE
+                if (messageId != null) {
+                    val index = list.indexOfLast { it is Message && it.role == Message.Role.USER && it.messageId == messageId }
+                    if (index >= 0) {
+                        (list[index] as Message).status = doneStatus
+                        touch(index)
+                    }
+                } else if (reason == "interrupted") {
+                    list.forEachIndexed { i, item ->
+                        if (item is Message && item.role == Message.Role.USER && item.status == Message.Status.PENDING) {
+                            item.status = Message.Status.NONE
+                            touch(i)
+                        }
+                    }
+                } else {
+                    val index = list.indexOfFirst { it is Message && it.role == Message.Role.USER && it.status == Message.Status.PENDING }
+                    if (index >= 0) {
+                        (list[index] as Message).status = doneStatus
+                        touch(index)
+                    }
+                }
                 if (reason != "end_turn") list += Ending(reason, data.obj("error").text("message"))
             }
         }
@@ -254,6 +304,7 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
         // Ids only tell neighbours apart: agents reuse them for thoughts and answers.
         val last = (list.lastOrNull() as? Message)?.takeIf { it.role == role && it.messageId == id }
         val message = last ?: Message(role, id).also(list::add)
+        message.seq = lastSeq
         if (picture != null) message.pictures += picture else message.add(text)
         touch(list.lastIndex)
     }

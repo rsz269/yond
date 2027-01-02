@@ -45,7 +45,10 @@
         <header class="chat-head">
           <button id="back-btn" type="button" class="icon-btn mobile-only" aria-label="Back to conversations">←</button>
           <div class="chat-title-wrap">
-            <h1 id="chat-title" class="chat-title">New</h1>
+            <div class="chat-title-row">
+              <h1 id="chat-title" class="chat-title" title="Rename conversation">New</h1>
+              <button id="rename-btn" type="button" class="icon-btn icon-btn-sm" title="Rename conversation" aria-label="Rename conversation">✎</button>
+            </div>
             <div id="chat-subtitle" class="chat-subtitle"></div>
           </div>
           <button id="settings-btn" type="button" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
@@ -162,6 +165,21 @@
         <button type="button" class="btn-primary" data-close>OK</button>
       </div>
     </div>
+  </dialog>
+
+  <!-- Rename conversation modal -->
+  <dialog id="rename-dialog" class="dialog">
+    <form method="dialog" class="dialog-body">
+      <h2 class="dialog-title">Rename conversation</h2>
+      <div class="field">
+        <label class="field-label" for="rename-input">Title</label>
+        <input id="rename-input" type="text" class="text-input" placeholder="Conversation title" autocomplete="off">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn-secondary" data-close>Cancel</button>
+        <button id="rename-save-btn" type="submit" class="btn-primary">Rename</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Delete confirm modal -->

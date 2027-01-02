@@ -2,7 +2,7 @@
 The sessions: what happens in them is written to the store as numbered events, which clients read.
 
 An event is an ACP session/update, or one of our own:
-    _yond/turn_ended            stopReason, or error
+    _yond/turn_ended            stopReason, messageId?, or error
     _yond/permission_requested  requestId, toolCall, options
     _yond/permission_resolved   requestId, outcome
     _yond/history_replaced      what came before no longer counts: the conversation has gone on elsewhere
@@ -182,6 +182,7 @@ class Hub:
         self._permissions: dict[str, tuple[str, list[dict], asyncio.Future]] = {}
         self._questions: dict[asyncio.Future, dict] = {}  # these, as the agents have put them
         self._prompting = 0  # how many prompts are under way
+        self._pending_messages: defaultdict[str, list[str]] = defaultdict(list)  # messageIds of open turns, by session
         self._waking: set[str] = set()  # sessions about to be prompted for their cloud machine
         self._tasks: set[asyncio.Task] = set()
         self._terminals: set[str] = set()  # the sessions open in one
@@ -239,9 +240,13 @@ class Hub:
                 os.killpg(state["pid"], signal.SIGKILL)
                 continue
             for _, params, answer in self.agents[id].adopt(state):
-                going_on.append(params["sessionId"])
+                session_id = params["sessionId"]
+                message_id = params.get("messageId")
+                going_on.append(session_id)
+                if message_id:
+                    self._pending_messages[session_id].append(message_id)
                 self._prompting += 1
-                self._keep(asyncio.create_task(self._finish(params["sessionId"], answer)))
+                self._keep(asyncio.create_task(self._finish(session_id, answer, message_id)))
         return going_on
 
     @property
@@ -288,6 +293,7 @@ class Hub:
         if not session:
             return None
         model, _, thinking = _model(json.loads(session["config"]))
+        pending = self._pending_messages.get(id)
         return {
             "sessionId": id,
             "cwd": session["cwd"],
@@ -297,6 +303,7 @@ class Hub:
                 "lastSeq": self.store.last_seq(id),
                 "running": session["open_turns"] > 0,
                 "pendingPermissions": sum(owner == id for owner, _, _ in self._permissions.values()),
+                **({"pendingMessages": list(pending)} if pending else {}),
                 **({"terminal": True} if id in self._terminals else {}),
                 **({"updating": True} if id in self._importing else {}),
                 **({"agent": agent} if (agent := self.name(session["agent"])) else {}),
@@ -489,14 +496,15 @@ class Hub:
             for block in prompt:  # the agent does not echo these
                 update = {"sessionUpdate": "user_message_chunk", "messageId": message_id, "content": block}
                 self._append(id, machines.note_from_user_message(update, message_id) or update)
+            self._pending_messages[id].append(message_id)
             self._count_turn(id, +1)
             self._prompting += 1  # which `_finish` takes back
-            asked = self._agent(self._require(id)).request("session/prompt", {"sessionId": id, "prompt": prompt})
+            asked = self._agent(self._require(id)).request("session/prompt", {"sessionId": id, "prompt": prompt}, tag=message_id)
         finally:
             self._prompting -= 1
-        return await self._finish(id, asked)
+        return await self._finish(id, asked, message_id)
 
-    async def _finish(self, id: str, asked: Awaitable[dict]) -> dict:
+    async def _finish(self, id: str, asked: Awaitable[dict], message_id: str | None = None) -> dict:
         """Waits for the end of a turn, and writes it down."""
         ended: dict = {"stopReason": "interrupted"}
         try:
@@ -512,8 +520,18 @@ class Hub:
         finally:
             self._prompting -= 1
             self._usage_until = 0.0
+            if message_id and id in self._pending_messages:
+                try:
+                    self._pending_messages[id].remove(message_id)
+                except ValueError:
+                    pass
+                if not self._pending_messages[id]:
+                    del self._pending_messages[id]
             if self.store.session(id):
-                self._append(id, {"sessionUpdate": "_yond/turn_ended", **ended})
+                event = {"sessionUpdate": "_yond/turn_ended", **ended}
+                if message_id:
+                    event["messageId"] = message_id
+                self._append(id, event)
                 self._keep_mark(id)
                 self._count_turn(id, -1)
                 if ended.get("stopReason") == "end_turn" and self.machines:
@@ -624,6 +642,16 @@ class Hub:
             raise RpcError(rpc.INVALID_PARAMS, f"Not one of the options: {option_id}")
         future.set_result({"outcome": "selected", "optionId": option_id})
 
+    def rename(self, id: str, title: str) -> dict:
+        """Gives a session a title of the user's own, which the agent does not overwrite."""
+        self._require(id)
+        cleaned = " ".join(title.splitlines()).strip()
+        if not cleaned:
+            raise RpcError(rpc.INVALID_PARAMS, "Title cannot be empty.")
+        self.store.update_session(id, title=cleaned, title_custom=1)
+        self._changed(id)
+        return {"session": self.summary(id)}
+
     async def delete(self, id: str) -> None:
         """Forgets a session. The agent keeps its own copy, which it has no way to delete, but it is never shown again."""
         await self.cancel(id)
@@ -631,6 +659,7 @@ class Hub:
         was_loaded = self._is_loaded(id)
         self.store.delete_session(id)
         self._compactions.pop(id, None)
+        self._pending_messages.pop(id, None)
         if self.machines:
             self.machines.forget(id)
         if was_loaded:
@@ -901,7 +930,7 @@ class Hub:
             update = machines.note_from_user_message(update, note) or update
         match update.get("sessionUpdate"):
             case "session_info_update":
-                if update.get("title"):
+                if update.get("title") and not session["title_custom"]:
                     self.store.update_session(id, title=update["title"])
                     self._changed(id)
             case "config_option_update":

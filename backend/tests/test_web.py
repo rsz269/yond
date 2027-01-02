@@ -152,7 +152,7 @@ async def test_signing_in(daemon, monkeypatch):
         id = "x"
         calls = [
             ("GET", "/api/info"), ("GET", "/api/folders"), ("GET", "/api/sessions"), ("POST", "/api/sessions"), ("GET", "/api/sessions/stream"),
-            ("DELETE", f"/api/sessions/{id}"), ("GET", f"/api/sessions/{id}/events"), ("GET", f"/api/sessions/{id}/stream"),
+            ("DELETE", f"/api/sessions/{id}"), ("POST", f"/api/sessions/{id}/rename"), ("GET", f"/api/sessions/{id}/events"), ("GET", f"/api/sessions/{id}/stream"),
             ("POST", f"/api/sessions/{id}/prompt"), ("POST", f"/api/sessions/{id}/permissions/1"), ("GET", f"/api/sessions/{id}/picture?path=a"),
             ("GET", "/api/sign-in/"), ("GET", "//api/info"), ("GET", "/%61pi/info"),
         ]  # fmt: skip
@@ -206,10 +206,20 @@ async def test_sessions_prompt_events_and_delete(daemon):
         status, _, body = await http_request(port, "GET", "/api/sessions")
         assert status == 200 and any(s["sessionId"] == session_id for s in json.loads(body)["sessions"])
 
+        # Rename session
+        status, _, body = await http_request(port, "POST", f"/api/sessions/{session_id}/rename", body={"title": "Custom name"})
+        assert status == 200 and json.loads(body)["session"]["title"] == "Custom name"
+        status, _, _ = await http_request(port, "POST", f"/api/sessions/{session_id}/rename", body={"title": "   "})
+        assert status == 400
+
         # Send prompt with idempotent messageId
         prompt_body = {"prompt": [{"type": "text", "text": "hello"}], "messageId": "m-1"}
         status, _, body = await http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body=prompt_body)
         assert status == 200 and json.loads(body)["stopReason"] == "end_turn"
+
+        # Custom title stays after prompt
+        status, _, body = await http_request(port, "GET", "/api/sessions")
+        assert next(s for s in json.loads(body)["sessions"] if s["sessionId"] == session_id)["title"] == "Custom name"
 
         # Repeating same messageId is a no-op
         status, _, body = await http_request(port, "POST", f"/api/sessions/{session_id}/prompt", body=prompt_body)

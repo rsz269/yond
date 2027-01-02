@@ -283,6 +283,14 @@ class WebServer:
                     await self._send_json(writer, HTTPStatus.OK, {}, keep_alive=keep_alive)
                     return False
 
+                if rest == ["rename"] and method == "POST":
+                    data = self._parse_json(body)
+                    title = data["title"]
+                    if not isinstance(title, str):
+                        raise TypeError("title")
+                    await self._send_json(writer, HTTPStatus.OK, hub.rename(session_id, title), keep_alive=keep_alive)
+                    return False
+
                 if rest == ["events"] and method == "GET":
                     after = self._parse_int(query.get("after", ["0"])[0], "after")
                     opened = await hub.open(session_id)

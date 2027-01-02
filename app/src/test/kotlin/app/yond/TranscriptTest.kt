@@ -41,7 +41,10 @@ class TranscriptTest {
         assertEquals(Change(4, 1, 1), transcript.update(listOf(Draft("next"))))
         say("next", "user_message")
         assertEquals(Change(5, 1, 1), transcript.update(emptyList()))
-        assertEquals(Row.User("next", sending = false), transcript.rows.last())
+        assertEquals(Row.User("next", sending = false, delivery = Delivery.PENDING), transcript.rows.last())
+        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"end_turn","messageId":"1"}""")
+        assertEquals(Change(5, 1, 1), transcript.update(emptyList()))
+        assertEquals(Row.User("next", sending = false, delivery = Delivery.PROCESSED), transcript.rows.last())
     }
 
     @Test fun callsOpenAndClose() {
@@ -74,8 +77,8 @@ class TranscriptTest {
         val rows = transcript.rows
         assertEquals(listOf(1, 3, 5, 7, 8), rows.indices.filter { rows[it] is Row.Pictures })
         assertEquals(listOf(file("/p/x.png", "a"), file("y.png", "1"), file("z.png", "1")), listOf(rows[1], rows[3], rows[5]))
-        assertEquals(Row.Pictures(listOf(Picture(blob = "b")), mine = true), rows[7])
-        assertEquals(Row.Pictures(listOf(sent), mine = true, sending = true), rows[8])
+        assertEquals(Row.Pictures(listOf(Picture(blob = "b")), mine = true, delivery = Delivery.PENDING), rows[7])
+        assertEquals(Row.Pictures(listOf(sent), mine = true, sending = true, delivery = Delivery.SENDING), rows[8])
     }
 
     @Test fun editsAndFailures() {

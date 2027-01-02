@@ -135,6 +135,12 @@ class Backend(
     }
 
     /** Fails with a [ConnectionException] or an [RpcException]. */
+    suspend fun rename(id: String, title: String) {
+        val client = _client.value ?: throw ConnectionException(ConnectionException.Reason.UNREACHABLE)
+        client.rename(id, title) // we are told of it like everybody else
+    }
+
+    /** Fails with a [ConnectionException] or an [RpcException]. */
     suspend fun delete(id: String) {
         val client = _client.value ?: throw ConnectionException(ConnectionException.Reason.UNREACHABLE)
         client.delete(id) // we are told of it like everybody else
@@ -157,17 +163,6 @@ class Backend(
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun picture(id: String, picture: Picture, height: Int?): ByteArray =
         _client.filterNotNull().mapLatest { it.picture(id, picture, height) }.first()
-
-    /** Deletes one in which nothing was said, if that works. */
-    internal fun discard(id: String) {
-        scope.launch {
-            try {
-                delete(id)
-            } catch (_: ConnectionException) {
-            } catch (_: RpcException) {
-            }
-        }
-    }
 
     /** Gets the list anew. Fails with a [ConnectionException]. */
     suspend fun refresh() {

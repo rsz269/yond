@@ -100,6 +100,7 @@ class Agent:
         self._outdated = False  # whether it was started in another way than it would be now
         self._pending: dict[int, asyncio.Future] = {}
         self._sent: dict[int, tuple[str, dict]] = {}  # what these ask for
+        self._tags: dict[int, str] = {}  # optional local tag per request, kept across handover
         self._asked: dict[int, dict] = {}  # its own requests that we have not answered
         self._next_id = 0
         self._tasks: set[asyncio.Task] = set()
@@ -152,7 +153,7 @@ class Agent:
         except TimeoutError:
             raise AgentUnavailable("The agent is not running.") from None
 
-    async def request(self, method: str, params: dict, timeout: float | None = None) -> dict:
+    async def request(self, method: str, params: dict, timeout: float | None = None, *, tag: str | None = None) -> dict:
         """Waits for the agent to be up, then asks it. No timeout by default: a turn may take hours."""
         self._users += 1
         self._wanted.set()
@@ -161,7 +162,7 @@ class Agent:
                 await asyncio.wait_for(self._ready.wait(), self.ready_timeout)
             except TimeoutError:
                 raise AgentUnavailable("The agent is not running.") from None
-            return await self._request(method, params, timeout)
+            return await self._request(method, params, timeout, tag=tag)
         finally:
             self._users -= 1
             self._last_used = time.monotonic()
@@ -190,7 +191,11 @@ class Agent:
             "info": self.info,
             "generation": self.generation,
             "next_id": self._next_id,
-            "sent": [[id, method, {"sessionId": params.get("sessionId")}] for id, (method, params) in self._sent.items() if (method, params) != PING],
+            "sent": [
+                [id, method, {"sessionId": params.get("sessionId"), **({"messageId": tag} if (tag := self._tags.get(id)) else {})}]
+                for id, (method, params) in self._sent.items()
+                if (method, params) != PING
+            ],
             "asked": list(self._asked.values()),
         }
 
@@ -203,6 +208,8 @@ class Agent:
         for id, method, params in state["sent"]:
             self._pending[id] = asyncio.get_running_loop().create_future()
             self._sent[id] = (method, params)
+            if message_id := params.get("messageId"):
+                self._tags[id] = message_id
             self._users += 1
             answers.append((method, params, self._answer_to(id)))
         return answers
@@ -213,6 +220,7 @@ class Agent:
         finally:
             self._pending.pop(id, None)
             self._sent.pop(id, None)
+            self._tags.pop(id, None)
             self._users -= 1
             self._last_used = time.monotonic()
 
@@ -320,17 +328,20 @@ class Agent:
             pass
         await process.wait()
 
-    async def _request(self, method: str, params: dict, timeout: float | None = None) -> dict:
+    async def _request(self, method: str, params: dict, timeout: float | None = None, *, tag: str | None = None) -> dict:
         self._next_id += 1
         id = self._next_id
         future = self._pending[id] = asyncio.get_running_loop().create_future()
         self._sent[id] = (method, params)
+        if tag is not None:
+            self._tags[id] = tag
         try:
             await self._send(rpc.request(id, method, params))
             return await asyncio.wait_for(future, timeout)
         finally:
             self._pending.pop(id, None)
             self._sent.pop(id, None)
+            self._tags.pop(id, None)
 
     async def _send(self, message: dict) -> None:
         assert self._process and self._process.stdin

@@ -114,7 +114,11 @@ export class Conversation {
 
   _setRunning(val) {
     if (this.running !== val) {
-      const firstActive = this.items.findIndex((it) => it.type === "call" && (it.status === "pending" || it.status === "running"));
+      const firstActive = this.items.findIndex(
+        (it) =>
+          (it.type === "call" && (it.status === "pending" || it.status === "running")) ||
+          (it.type === "message" && it.role === "user" && it.status === "pending"),
+      );
       this._touch(firstActive);
       this.running = val;
     }
@@ -160,6 +164,17 @@ export class Conversation {
           if (item.type === "permission" && item.state === "waiting" && item.seq <= summarySeq) {
             item.state = "cancelled";
             this._touch(idx);
+          }
+        });
+      }
+      const pending = Array.isArray(meta.pendingMessages) ? new Set(meta.pendingMessages) : meta.running ? null : new Set();
+      if (pending !== null) {
+        this.items.forEach((item, idx) => {
+          if (item.type === "message" && item.role === "user" && item.seq <= summarySeq) {
+            if (item.status === "pending" && !(item.messageId && pending.has(item.messageId))) {
+              item.status = "processed";
+              this._touch(idx);
+            }
           }
         });
       }
@@ -222,6 +237,31 @@ export class Conversation {
       }
       case "_yond/turn_ended": {
         const reason = data.stopReason || "error";
+        const msgId = data.messageId || null;
+        const doneStatus = reason === "end_turn" ? "processed" : "none";
+        if (msgId) {
+          for (let i = this.items.length - 1; i >= 0; i--) {
+            const item = this.items[i];
+            if (item.type === "message" && item.role === "user" && item.messageId === msgId) {
+              item.status = doneStatus;
+              this._touch(i);
+              break;
+            }
+          }
+        } else if (reason === "interrupted") {
+          this.items.forEach((item, idx) => {
+            if (item.type === "message" && item.role === "user" && item.status === "pending") {
+              item.status = "none";
+              this._touch(idx);
+            }
+          });
+        } else {
+          const idx = this.items.findIndex((item) => item.type === "message" && item.role === "user" && item.status === "pending");
+          if (idx >= 0) {
+            this.items[idx].status = doneStatus;
+            this._touch(idx);
+          }
+        }
         if (reason !== "end_turn") {
           this.items.push({ type: "ending", reason, error: data.error?.message || null });
         }
@@ -239,8 +279,9 @@ export class Conversation {
     let msg;
     if (prev && prev.type === "message" && prev.role === role && prev.messageId === id) {
       msg = prev;
+      msg.seq = this.lastSeq;
     } else {
-      msg = { type: "message", role, messageId: id, text: "", pictures: [], _blocks: null };
+      msg = { type: "message", role, messageId: id, text: "", pictures: [], _blocks: null, seq: this.lastSeq, status: role === "user" ? "pending" : null };
       this.items.push(msg);
     }
     if (pic) {
@@ -360,6 +401,12 @@ export class Conversation {
       });
     }
     call.diffs = [...grouped.entries()].map(([p, parts]) => computeDiff(p, parts));
+  }
+
+  messageStatus(item) {
+    if (item.type !== "message" || item.role !== "user") return null;
+    if (item.status === "pending") return this.running ? "pending" : "processed";
+    return item.status === "processed" ? "processed" : null;
   }
 
   getBlocks(msg) {

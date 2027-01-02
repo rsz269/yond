@@ -10,9 +10,11 @@ import app.yond.core.Picture
 import app.yond.core.ToolCall
 import app.yond.core.clean
 
+enum class Delivery { SENDING, PENDING, PROCESSED, NONE }
+
 /** What a conversation's list shows, each about as much as fits on a screen. Equal rows look the same. */
 sealed interface Row {
-    data class User(val text: String, val sending: Boolean) : Row
+    data class User(val text: String, val sending: Boolean, val delivery: Delivery = if (sending) Delivery.SENDING else Delivery.NONE) : Row
 
     /** A block of what the agent says or, if [thought], thinks. */
     data class Said(val block: Block, val thought: Boolean) : Row
@@ -25,7 +27,12 @@ sealed interface Row {
     }
 
     /** Side by side. If [mine], the user has sent them. */
-    data class Pictures(val pictures: List<Picture>, val mine: Boolean = false, val sending: Boolean = false) : Row
+    data class Pictures(
+        val pictures: List<Picture>,
+        val mine: Boolean = false,
+        val sending: Boolean = false,
+        val delivery: Delivery = if (mine && sending) Delivery.SENDING else Delivery.NONE,
+    ) : Row
 
     /** Something that happened. */
     data class Note(val text: String, val kind: Kind) : Row {
@@ -55,7 +62,7 @@ class Transcript(private val conversation: Conversation, private var thoughts: B
 
     val rows: List<Row> get() = list
 
-    fun update(outgoing: List<Draft>): Change? = rebuild(conversation.takeChanged(), outgoing.flatMap { mine(it.text, it.pictures, sending = true) })
+    fun update(outgoing: List<Draft>): Change? = rebuild(conversation.takeChanged(), outgoing.flatMap { mine(it.text, it.pictures, Delivery.SENDING) })
 
     /** Takes the place of [other], of the same conversation but from another event on. Returns what has to change on the screen. */
     fun replace(other: Transcript, outgoing: List<Draft>): Change? {
@@ -107,7 +114,15 @@ class Transcript(private val conversation: Conversation, private var thoughts: B
 
     private fun rows(index: Int): List<Row> = when (val item = conversation.items[index]) {
         is Message ->
-            if (item.role == Message.Role.USER) mine(item.text, item.pictures, sending = false)
+            if (item.role == Message.Role.USER) mine(
+                item.text,
+                item.pictures,
+                when (conversation.messageStatus(item)) {
+                    Message.Status.PENDING -> Delivery.PENDING
+                    Message.Status.PROCESSED -> Delivery.PROCESSED
+                    Message.Status.NONE -> Delivery.NONE
+                },
+            )
             else if (item.role == Message.Role.THOUGHT && !thoughts) emptyList()
             else said(item)
         is ToolCall -> listOf(call(index, item)) + pictures(if (item.status == ToolCall.Status.DONE) item.pictures else emptyList())
@@ -121,9 +136,15 @@ class Transcript(private val conversation: Conversation, private var thoughts: B
         )
     }
 
-    private fun mine(text: String, pictures: List<Picture>, sending: Boolean) =
-        listOf(Row.User(clean(text).trim('\n'), sending)).filter { it.text.isNotBlank() } +
-            if (pictures.isEmpty()) emptyList() else listOf(Row.Pictures(pictures, mine = true, sending))
+    private fun mine(text: String, pictures: List<Picture>, delivery: Delivery): List<Row> {
+        val sending = delivery == Delivery.SENDING
+        val cleaned = clean(text).trim('\n')
+        val hasPictures = pictures.isNotEmpty()
+        return listOfNotNull(
+            if (cleaned.isNotBlank()) Row.User(cleaned, sending, if (hasPictures) Delivery.NONE else delivery) else null,
+            if (hasPictures) Row.Pictures(pictures, mine = true, sending, delivery) else null,
+        )
+    }
 
     private fun pictures(pictures: List<Picture>) = if (pictures.isEmpty()) emptyList() else listOf(Row.Pictures(pictures))
 

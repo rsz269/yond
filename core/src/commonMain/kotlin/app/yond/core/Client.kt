@@ -295,6 +295,13 @@ class Client(
         socket.call("_yond/session/refresh", params(id))
     }
 
+    /** Gives the conversation a title of the user's own, which the agent does not overwrite. */
+    suspend fun rename(id: String, title: String): Session {
+        val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)
+        val answer = socket.call("_yond/session/rename", params(id) { put("title", title) })
+        return Session.fromJson(answer.obj("session")) ?: throw ConnectionException(Reason.PROTOCOL, "unexpected answer")
+    }
+
     /** Deletes the daemon's record. The agent may keep its own. */
     suspend fun delete(id: String) {
         val socket = link.value.socket ?: throw ConnectionException(Reason.UNREACHABLE)

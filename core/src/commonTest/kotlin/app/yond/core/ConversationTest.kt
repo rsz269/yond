@@ -158,7 +158,7 @@ class ConversationTest {
 
     @Test fun summariesSurviveStorage() {
         for (folder in listOf(null, "", "a/b")) {
-            val session = Session("s", "/p", null, "2026", 5, true, 2, folder, folder?.let { "M" }, folder?.let { "High" }, folder == "")
+            val session = Session("s", "/p", null, "2026", 5, true, 2, folder, folder?.let { "M" }, folder?.let { "High" }, folder == "", pendingMessages = folder?.let { listOf("m1", "m2") })
             assertEquals(session, Session.fromJson(session.toJson()))
         }
     }
@@ -227,6 +227,30 @@ class ConversationTest {
         assertEquals(0, conversation.items.size)
         add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"error","error":{"code":1,"message":"quota"}}""")
         assertEquals("error quota", item<Ending>(0).run { "$reason $error" })
+    }
+
+    @Test fun messageStatusTracksPendingAndProcessed() {
+        changed(0, running = false)
+        say("first", "m1", "user_message")
+        conversation.apply(Update.Changed(Session("s", "/p", "T", "", seq, true, 0, pendingMessages = listOf("m1"))))
+        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(0)))
+        say("second", "m2", "user_message")
+        conversation.apply(Update.Changed(Session("s", "/p", "T", "", seq, true, 0, pendingMessages = listOf("m1", "m2"))))
+        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(1)))
+        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"end_turn","messageId":"m1"}""")
+        assertEquals(Message.Status.PROCESSED, conversation.messageStatus(item(0)))
+        assertEquals(Message.Status.PENDING, conversation.messageStatus(item(1)))
+        add("""{"sessionUpdate":"_yond/turn_ended","stopReason":"cancelled","messageId":"m2"}""")
+        assertEquals(Message.Status.NONE, conversation.messageStatus(item(1)))
+
+        // Imported history without turn_ended reconciles against pendingMessages.
+        val imported = Conversation()
+        imported.apply(Update.Changed(Session("s", "/p", "T", "", 3, true, 0, pendingMessages = listOf("live"))))
+        imported.apply(Update.Event(1, Json.parseToJsonElement("""{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old"}}""").jsonObject))
+        imported.apply(Update.Event(2, Json.parseToJsonElement("""{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}""").jsonObject))
+        imported.apply(Update.Event(3, Json.parseToJsonElement("""{"sessionUpdate":"user_message_chunk","messageId":"live","content":{"type":"text","text":"now"}}""").jsonObject))
+        assertEquals(Message.Status.PROCESSED, imported.messageStatus(imported.items[0] as Message))
+        assertEquals(Message.Status.PENDING, imported.messageStatus(imported.items[2] as Message))
     }
 
     @Test fun nonsenseIsIgnored() {

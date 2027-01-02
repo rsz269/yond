@@ -123,6 +123,11 @@ class Client:
                 if not path and not blob:
                     raise KeyError("path")
                 return await hub.picture(params["sessionId"], path=path, blob=blob, height=params.get("height"))
+            case "_yond/session/rename":
+                title = params["title"]
+                if not isinstance(title, str):
+                    raise TypeError("title")
+                return hub.rename(params["sessionId"], title)
             case "_yond/session/delete":
                 await hub.delete(params["sessionId"])
                 return {}

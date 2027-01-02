@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.text.InputType
 import android.text.format.DateUtils
 import android.view.Menu
 import android.view.MenuItem
@@ -133,6 +134,7 @@ class ConversationActivity : Activity(), Chat.Listener {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(Menu.NONE, MENU_SETTINGS, Menu.NONE, R.string.settings).setIcon(R.drawable.settings).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(Menu.NONE, MENU_RENAME, Menu.NONE, R.string.rename).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
 
@@ -142,10 +144,31 @@ class ConversationActivity : Activity(), Chat.Listener {
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId != MENU_SETTINGS) return super.onOptionsItemSelected(item)
-        settings?.dismiss()
-        settings = SettingsDialog(this, chat)
+        when (item.itemId) {
+            MENU_SETTINGS -> {
+                settings?.dismiss()
+                settings = SettingsDialog(this, chat)
+            }
+            MENU_RENAME -> promptRename()
+            else -> return super.onOptionsItemSelected(item)
+        }
         return true
+    }
+
+    private fun promptRename() {
+        val current = clean(chat.title.orEmpty()).replace('\n', ' ').trim()
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText(current)
+            setSelection(0, current.length)
+            setHint(R.string.rename_hint)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rename_title)
+            .setView(input)
+            .setPositiveButton(R.string.rename) { _, _ -> input.text.trim().toString().let { if (it.isNotEmpty()) chat.rename(it) } }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     override fun onNavigateUp(): Boolean {
@@ -320,6 +343,7 @@ class ConversationActivity : Activity(), Chat.Listener {
         private const val CHOOSE_PICTURES = 1
         private const val NEAR = 40 // rows from the first, when it is time to read more
         private const val MENU_SETTINGS = 1
+        private const val MENU_RENAME = 2
         private const val EXTRA_ID = "id"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_CWD = "cwd"

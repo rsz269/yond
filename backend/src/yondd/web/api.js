@@ -45,6 +45,7 @@ export const api = {
   folders: () => request("GET", "/api/folders"),
   sessions: () => request("GET", "/api/sessions"),
   newSession: (cwd, agent) => request("POST", "/api/sessions", agent ? { cwd, agent } : { cwd }),
+  renameSession: (id, title) => request("POST", `/api/sessions/${encodeURIComponent(id)}/rename`, { title }),
   deleteSession: (id) => request("DELETE", `/api/sessions/${encodeURIComponent(id)}`),
   // Answered when the turn ends. Until then it takes one of the few connections that browsers allow, so better abort it
   // once the message has arrived; the turn goes on.

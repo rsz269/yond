@@ -124,6 +124,15 @@ class ClientTest {
         watching.cancel()
     }
 
+    @Test fun renames() = test({ method, params, answer ->
+        assertEquals("_yond/session/rename", method)
+        assertEquals("s1" to "Renamed", params.text("sessionId") to params.text("title"))
+        answer(""""result":{"session":${session(1).replace(""""title":"T"""", """"title":"Renamed"""")}}""")
+    }) { client ->
+        client.state.first { it is Client.State.Connected }
+        assertEquals("Renamed", client.rename("s1", "Renamed").title)
+    }
+
     @Test fun deletes() = test({ method, params, answer ->
         if (params.text("sessionId") == "gone") answer(""""error":{"code":-32002,"message":"no"}""") else answer(""""result":{}""")
         assertEquals("_yond/session/delete", method)

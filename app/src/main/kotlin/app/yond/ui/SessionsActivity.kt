@@ -33,8 +33,8 @@ import kotlinx.coroutines.launch
 /** All conversations. */
 class SessionsActivity : Activity() {
     private val backend get() = app.backend
-    private val recent = SessionAdapter(::open, ::confirmDelete)
-    private val older = SessionAdapter(::open, ::confirmDelete)
+    private val recent = SessionAdapter(::open, ::sessionActions)
+    private val older = SessionAdapter(::open, ::sessionActions)
     private val between = OlderAdapter {
         showOlder = !showOlder
         showSessions()
@@ -194,6 +194,43 @@ class SessionsActivity : Activity() {
                 val last = backend.sessions.value.orEmpty().firstOrNull()?.agent // the one in use, most likely
                 group.check(agents.indexOfFirst { if (first != null) it.id == first else it.name == last }.coerceAtLeast(0))
             }
+        }
+    }
+
+    private fun sessionActions(session: Session) {
+        val actions = arrayOf(getString(R.string.rename), getString(R.string.delete))
+        AlertDialog.Builder(this)
+            .setTitle(clean(session.title.orEmpty()).ifBlank { session.place })
+            .setItems(actions) { _, which -> if (which == 0) promptRename(session) else confirmDelete(session) }
+            .show()
+    }
+
+    private fun promptRename(session: Session) {
+        val current = clean(session.title.orEmpty()).replace('\n', ' ').trim()
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText(current)
+            setSelection(0, current.length)
+            setHint(R.string.rename_hint)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rename_title)
+            .setView(input)
+            .setPositiveButton(R.string.rename) { _, _ -> input.text.trim().toString().let { if (it.isNotEmpty()) rename(session, it) } }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun rename(session: Session, title: String) {
+        app.scope.launch {
+            val problem = try {
+                return@launch backend.rename(session.id, title)
+            } catch (e: ConnectionException) {
+                getString(reasonText(e.reason))
+            } catch (e: RpcException) {
+                e.message
+            }
+            Toast.makeText(applicationContext, problem, Toast.LENGTH_LONG).show()
         }
     }
 

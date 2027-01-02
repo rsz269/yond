@@ -1,8 +1,11 @@
 package app.yond.core
 
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /** What a list of conversations shows of one. */
@@ -20,6 +23,7 @@ data class Session(
     val terminal: Boolean = false, // whether the agent also has it open in a terminal
     val agent: String? = null, // its name
     val updating: Boolean = false, // whether the daemon is reading what has been said elsewhere
+    val pendingMessages: List<String>? = null, // message ids of open turns, when known
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("sessionId", id)
@@ -36,6 +40,7 @@ data class Session(
             if (terminal) put("terminal", true)
             if (agent != null) put("agent", agent)
             if (updating) put("updating", true)
+            if (pendingMessages != null) putJsonArray("pendingMessages") { pendingMessages.forEach { add(JsonPrimitive(it)) } }
         }
     }
 
@@ -57,6 +62,7 @@ data class Session(
                 terminal = meta.text("terminal") == "true",
                 agent = meta.text("agent"),
                 updating = meta.text("updating") == "true",
+                pendingMessages = meta.list("pendingMessages")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content },
             )
         }
     }

@@ -27,7 +27,7 @@ async def test_a_turn(daemon):
         assert [u["_meta"]["seq"] for u in updates] == list(range(1, len(updates) + 1))
         assert updates[0]["update"] == {"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}
         assert texts(updates) == "you said hello"
-        assert updates[-1]["update"] == {"sessionUpdate": "_yond/turn_ended", "stopReason": "end_turn"}
+        assert updates[-1]["update"] == {"sessionUpdate": "_yond/turn_ended", "stopReason": "end_turn", "messageId": "m1"}
 
         [listed] = (await phone.call("session/list"))["sessions"]
         assert listed["title"] == "A title" and listed["cwd"] == str(daemon.project)
@@ -303,3 +303,45 @@ async def test_a_prompt_sent_twice_runs_once(daemon):
         await phone.prompt(session, "bye", messageId="m2")
         texts = [json.loads(e["data"]) for e in daemon.store.events(session, 0, 100)]
         assert [t["content"]["text"] for t in texts if t["sessionUpdate"] == "user_message_chunk"] == ["hello", "bye"]
+
+
+async def test_renaming(daemon):
+    async with daemon.running(), daemon.phone() as phone, daemon.phone() as other:
+        session = await new(phone, daemon)
+        renamed = await phone.call("_yond/session/rename", sessionId=session, title="  My\nthread  ")
+        assert renamed["session"]["title"] == "My thread"
+        await other.until(lambda p: any(n["method"] == "_yond/session/changed" and n["params"]["session"]["title"] == "My thread" for n in p.notes))
+        # Agent's session_info_update and session/list do not overwrite a custom title.
+        await phone.prompt(session, "hello")
+        [listed] = (await phone.call("session/list"))["sessions"]
+        assert listed["title"] == "My thread"
+        assert (await phone.error("_yond/session/rename", sessionId=session, title="   "))["code"] == -32602
+        assert (await phone.error("_yond/session/rename", sessionId="nope", title="x"))["code"] == -32002
+    # Survives daemon restart.
+    async with daemon.running(), daemon.phone() as phone:
+        [listed] = (await phone.call("session/list"))["sessions"]
+        assert listed["title"] == "My thread"
+
+
+async def test_pending_and_processed_messages(daemon):
+    async with daemon.running(), daemon.phone() as phone:
+        session = await new(phone, daemon)
+        await phone.call("_yond/session/subscribe", sessionId=session)
+        first = phone.prompt(session, "wait", messageId="m1")
+        await phone.update(session, "agent_message_chunk")
+        [listed] = (await phone.call("session/list"))["sessions"]
+        assert listed["_meta"]["pendingMessages"] == ["m1"]
+        # Second message sent while the first is still running finishes on its own.
+        assert (await phone.prompt(session, "hello", messageId="m2"))["result"]["stopReason"] == "end_turn"
+        await ended(phone, session, times=1)
+        first_end = [u["update"] for u in phone.updates(session) if u["update"]["sessionUpdate"] == "_yond/turn_ended"][0]
+        assert first_end == {"sessionUpdate": "_yond/turn_ended", "stopReason": "end_turn", "messageId": "m2"}
+        [listed] = (await phone.call("session/list"))["sessions"]
+        assert listed["_meta"]["pendingMessages"] == ["m1"]
+        await phone.call("session/cancel", sessionId=session)
+        await first
+        await ended(phone, session, times=2)
+        second_end = [u["update"] for u in phone.updates(session) if u["update"]["sessionUpdate"] == "_yond/turn_ended"][1]
+        assert second_end == {"sessionUpdate": "_yond/turn_ended", "stopReason": "cancelled", "messageId": "m1"}
+        [listed] = (await phone.call("session/list"))["sessions"]
+        assert "pendingMessages" not in listed["_meta"]

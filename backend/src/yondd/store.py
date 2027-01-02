@@ -66,6 +66,8 @@ class Store:
             self.db.execute("ALTER TABLE sessions ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
         if "agent" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
             self.db.execute("ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT 'agy'")  # the only one until then
+        if "title_custom" not in [column["name"] for column in self.db.execute("PRAGMA table_info(sessions)")]:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN title_custom INTEGER NOT NULL DEFAULT 0")
         self.db.execute("INSERT OR IGNORE INTO meta VALUES ('server_id', ?)", (str(uuid.uuid4()),))
 
     def get_meta(self, key: str) -> str | None:
@@ -90,7 +92,8 @@ class Store:
         self.db.execute(
             """INSERT INTO sessions (id, cwd, agent, title, updated_at, imported) VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT (id) DO UPDATE SET
-                   title = coalesce(excluded.title, title), updated_at = max(excluded.updated_at, updated_at)""",
+                   title = CASE WHEN title_custom THEN title ELSE coalesce(excluded.title, title) END,
+                   updated_at = max(excluded.updated_at, updated_at)""",
             (id, cwd, agent, title, updated_at or now(), imported),
         )
 
@@ -108,7 +111,7 @@ class Store:
     def delete_session(self, id: str) -> None:
         self.clear_events(id)
         self.db.execute("DELETE FROM blobs WHERE session_id = ?", (id,))
-        self.db.execute("UPDATE sessions SET deleted = 1, title = NULL, config = '{}', open_turns = 0 WHERE id = ?", (id,))
+        self.db.execute("UPDATE sessions SET deleted = 1, title = NULL, title_custom = 0, config = '{}', open_turns = 0 WHERE id = ?", (id,))
 
     # Events
 

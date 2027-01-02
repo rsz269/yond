@@ -28,6 +28,10 @@
     <string name="folder_other">Another…</string>
     <string name="folder_hint">folder or /full/path</string>
 
+    <string name="rename">Rename</string>
+    <string name="rename_title">Rename conversation</string>
+    <string name="rename_hint">Title</string>
+
     <string name="delete">Delete</string>
     <string name="delete_title">Delete “%1$s”?</string>
     <string name="delete_message">It is deleted from the computer\'s yondd and from all paired devices. The agent keeps its own copy.</string>
@@ -35,6 +39,9 @@
     <string name="conversation_empty">What should the agent do?</string>
     <string name="message_hint">Message</string>
     <string name="send">Send</string>
+    <string name="message_sending">Sending…</string>
+    <string name="message_pending">○ Pending</string>
+    <string name="message_processed">✓ Processed</string>
     <string name="attach">Attach pictures</string>
     <string name="remove_picture">Attached picture. Tap to remove it.</string>
     <string name="picture">Picture</string>

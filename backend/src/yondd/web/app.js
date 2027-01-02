@@ -21,10 +21,10 @@ const state = {
   sessionsLoaded: false,
   showOlder: false,
   sessionsStream: null,
-  active: null, // { id, cwd, agent, isNew, conv, stream, loading, outgoing, attached, limits, settings, choosing, error, answered, limitsTimer }
+  active: null, // { id, cwd, agent, conv, stream, creating, loading, outgoing, attached, limits, settings, choosing, error, answered, limitsTimer }
   following: true,
   pendingDelete: null,
-  creating: null,
+  pendingRename: null,
 };
 
 // --- Helpers ---
@@ -171,6 +171,19 @@ function renderSessions() {
 
     body.append(title, folder, meta);
 
+    const actions = document.createElement("div");
+    actions.className = "session-actions";
+
+    const ren = document.createElement("button");
+    ren.type = "button";
+    ren.className = "session-rename";
+    ren.title = "Rename conversation";
+    ren.textContent = "✎";
+    ren.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openRenameDialog(s);
+    });
+
     const del = document.createElement("button");
     del.type = "button";
     del.className = "session-del";
@@ -181,7 +194,8 @@ function renderSessions() {
       confirmDelete(s);
     });
 
-    row.append(body, del);
+    actions.append(ren, del);
+    row.append(body, actions);
     list.append(row);
   };
 
@@ -218,7 +232,7 @@ function removeSession(sessionId) {
   state.sessions = state.sessions.filter((s) => s.sessionId !== sessionId);
   renderSessions();
   if (state.active?.id === sessionId) {
-    closeActive(false);
+    closeActive();
     toast("Conversation deleted");
   }
 }
@@ -256,16 +270,12 @@ function setInput(chat, text) {
   saveDraft(chat, text);
 }
 
-function closeActive(discardIfEmpty = true) {
+function closeActive() {
   const cur = state.active;
   if (!cur) return;
   cur.stream?.close();
   clearInterval(cur.limitsTimer);
-  if (discardIfEmpty && cur.isNew && cur.id && !cur.conv.items.length && !cur.outgoing.length) {
-    api.deleteSession(cur.id).catch(() => {});
-  }
   state.active = null;
-  state.creating = null;
   $("chat-pane").classList.add("hidden");
   $("welcome").classList.remove("hidden");
   $("app").classList.remove("in-chat");
@@ -278,7 +288,7 @@ function openConversation(id, cwd, agent, initialSession = null) {
     $("app").classList.add("in-chat");
     return;
   }
-  closeActive(true);
+  closeActive();
   const conv = new Conversation(cwd);
   if (initialSession) conv.applySession(initialSession);
 
@@ -286,9 +296,9 @@ function openConversation(id, cwd, agent, initialSession = null) {
     id,
     cwd,
     agent,
-    isNew: !id,
     conv,
     stream: null,
+    creating: null,
     loading: Boolean(id),
     outgoing: [],
     attached: [],
@@ -312,7 +322,15 @@ function openConversation(id, cwd, agent, initialSession = null) {
   $("message-input").value = draftOf(chat);
   autoSizeInput();
 
-  if (!id) history.replaceState(null, "", `#/new/${encodeURIComponent(cwd)}/${encodeURIComponent(agent || "")}`);
+  if (!id) {
+    history.replaceState(null, "", `#/new/${encodeURIComponent(cwd)}/${encodeURIComponent(agent || "")}`);
+    ensureSession(chat).catch((err) => {
+      if (state.active === chat) {
+        chat.error = err.message;
+        renderChatStatus();
+      }
+    });
+  }
   if (id) {
     history.replaceState(null, "", `#/session/${encodeURIComponent(id)}`);
     startFollowing(chat);
@@ -381,7 +399,7 @@ function startFollowing(chat) {
       },
       deleted() {
         if (state.active !== chat) return;
-        closeActive(false);
+        closeActive();
         toast("Conversation deleted");
       },
       agent(agentState) {
@@ -398,26 +416,27 @@ function startFollowing(chat) {
 
 async function ensureSession(chat) {
   if (chat.id) return chat.id;
-  if (state.creating) return state.creating;
-  state.creating = api
+  if (chat.creating) return chat.creating;
+  chat.creating = api
     .newSession(chat.cwd, chat.agent)
     .then((created) => {
       const s = created.session;
+      const draft = state.active === chat ? $("message-input").value : draftOf(chat);
       saveDraft(chat, "");
       chat.id = s.sessionId;
+      saveDraft(chat, draft);
       chat.conv.applySession(s);
       upsertSession(s);
       if (state.active !== chat) return chat.id;
-      saveDraft(chat, $("message-input").value); // what has been written meanwhile
       history.replaceState(null, "", `#/session/${encodeURIComponent(chat.id)}`);
       startFollowing(chat);
       renderChatStatus();
       return chat.id;
     })
     .finally(() => {
-      state.creating = null;
+      chat.creating = null;
     });
-  return state.creating;
+  return chat.creating;
 }
 
 function pruneArrivedOutgoing(chat) {
@@ -471,11 +490,13 @@ function renderOutgoing(chat) {
   const out = $("transcript-outgoing");
   out.textContent = "";
   for (const m of chat.outgoing) {
+    const slot = document.createElement("div");
+    slot.className = "item-slot";
     if (m.text.trim()) {
       const bubble = document.createElement("div");
       bubble.className = "msg-user sending";
       bubble.textContent = clean(m.text).replace(/^\n+|\n+$/g, "");
-      out.append(bubble);
+      slot.append(bubble);
     }
     if (m.attached.length) {
       const row = document.createElement("div");
@@ -490,8 +511,13 @@ function renderOutgoing(chat) {
         btn.append(img);
         row.append(btn);
       }
-      out.append(row);
+      slot.append(row);
     }
+    const status = document.createElement("div");
+    status.className = "msg-status sending";
+    status.textContent = "Sending…";
+    slot.append(status);
+    out.append(slot);
   }
 }
 
@@ -517,6 +543,13 @@ function fillItemNode(chat, index, item) {
         slot.append(bubble);
       }
       if (item.pictures.length) slot.append(buildPicturesRow(chat.id, item.pictures, true));
+      const status = conv.messageStatus(item);
+      if (status && (text || item.pictures.length)) {
+        const badge = document.createElement("div");
+        badge.className = `msg-status ${status}`;
+        badge.textContent = status === "pending" ? "○ Pending" : "✓ Processed";
+        slot.append(badge);
+      }
     } else {
       const thought = item.role === "thought";
       if (thought && !localStorage.getItem(THOUGHTS)) return slot;
@@ -1162,6 +1195,17 @@ function openUsageDialog() {
   $("usage-dialog").showModal();
 }
 
+function openRenameDialog(target) {
+  if (!target) return;
+  const current = "sessionId" in target ? target.title : target.conv.title;
+  state.pendingRename = target;
+  const input = $("rename-input");
+  input.value = clean(current || "").replace(/\n/g, " ").trim();
+  $("rename-dialog").showModal();
+  input.focus();
+  input.select();
+}
+
 function confirmDelete(session) {
   state.pendingDelete = session;
   $("delete-dialog-title").textContent = `Delete “${clean(session.title || "") || sessionPlace(session)}”?`;
@@ -1193,6 +1237,8 @@ function wireEvents() {
   $("refresh-sessions-btn").addEventListener("click", refreshSessions);
   $("new-session-btn").addEventListener("click", openNewDialog);
   $("back-btn").addEventListener("click", () => $("app").classList.remove("in-chat"));
+  $("chat-title").addEventListener("click", () => openRenameDialog(state.active));
+  $("rename-btn").addEventListener("click", () => openRenameDialog(state.active));
   $("settings-btn").addEventListener("click", openSettingsDialog);
   $("usage-bar").addEventListener("click", openUsageDialog);
   $("usage-bar").addEventListener("keydown", (ev) => {
@@ -1297,6 +1343,27 @@ function wireEvents() {
   });
   $("setting-accept-all").addEventListener("change", (ev) => chooseOption(ACCEPT_ALL_ID, ev.target.checked ? "on" : "off"));
 
+  $("rename-dialog").querySelector("form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const target = state.pendingRename;
+    const title = $("rename-input").value.trim();
+    if (!target || !title) return;
+    $("rename-dialog").close();
+    try {
+      const id = "sessionId" in target ? target.sessionId : await ensureSession(target);
+      const res = await api.renameSession(id, title);
+      if (res.session) {
+        upsertSession(res.session);
+        if (state.active?.id === id) {
+          state.active.conv.applySession(res.session);
+          renderChatStatus();
+        }
+      }
+    } catch (err) {
+      toast(err.message || "Could not rename");
+    }
+  });
+
   $("delete-confirm-btn").addEventListener("click", async () => {
     const target = state.pendingDelete;
     $("delete-dialog").close();
@@ -1349,7 +1416,7 @@ async function boot() {
     }
     const m = /^#\/session\/(.+)$/.exec(location.hash);
     if (!m) {
-      if (state.active) closeActive(true);
+      if (state.active) closeActive();
       return;
     }
     const id = decodeURIComponent(m[1]);
@@ -1363,6 +1430,14 @@ async function boot() {
     async onOpen() {
       state.online = true;
       if (!state.info) state.info = await api.info().catch(() => null);
+      if (state.active && !state.active.id && !state.active.creating) {
+        ensureSession(state.active).catch((err) => {
+          if (state.active) {
+            state.active.error = err.message;
+            renderChatStatus();
+          }
+        });
+      }
       updateServerStatus();
       renderChatStatus();
     },

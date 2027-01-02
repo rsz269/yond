@@ -16,6 +16,7 @@ import android.widget.Toast
 import androidx.core.view.updatePaddingRelative
 import androidx.recyclerview.widget.RecyclerView
 import app.yond.Chat
+import app.yond.Delivery
 import app.yond.R
 import app.yond.Row
 import app.yond.core.Alignment
@@ -72,11 +73,13 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
     }
 
     private class PicturesHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val scroll: View = view.findViewById(R.id.pictures_scroll)
         private val list: LinearLayout = view.findViewById(R.id.pictures)
+        private val status: TextView = view.findViewById(R.id.status)
 
         fun bind(id: String?, row: Row.Pictures) {
-            itemView.scrollTo(0, 0)
-            itemView.alpha = if (row.sending) 0.5f else 1f
+            scroll.scrollTo(0, 0)
+            list.alpha = if (row.sending) 0.5f else 1f
             list.gravity = if (row.mine) Gravity.END else Gravity.START
             while (list.childCount > row.pictures.size) list.removeViewAt(list.childCount - 1)
             for ((i, picture) in row.pictures.withIndex()) {
@@ -84,6 +87,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
                 view.show(id, picture)
                 view.setOnClickListener { if (id != null) it.context.startActivity(PictureActivity.intent(it.context, id, picture)) }
             }
+            status.showDelivery(row.delivery)
         }
     }
 
@@ -101,6 +105,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
         val text: TextView = view.findViewById(R.id.text)
         val lines: TextView? = view.findViewById(R.id.lines)
+        private val status: TextView? = view.findViewById(R.id.status)
         private val result: TextView? = view.findViewById(R.id.result)
         private val more: TextView? = view.findViewById(R.id.more)
         private val context = view.context
@@ -115,6 +120,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
                 is Row.User -> {
                     text.text = row.text
                     text.alpha = if (row.sending) 0.5f else 1f
+                    status?.showDelivery(row.delivery)
                 }
                 is Row.Note -> {
                     val aboutCall = row.kind == Row.Note.Kind.ALLOWED || row.kind == Row.Note.Kind.REFUSED
@@ -181,6 +187,21 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
 
     companion object {
         private val BREAK = Regex("\\s*\n\\s*")
+
+        private fun TextView.showDelivery(delivery: Delivery) {
+            val (textRes, colorRes) = when (delivery) {
+                Delivery.SENDING -> R.string.message_sending to R.color.dim
+                Delivery.PENDING -> R.string.message_pending to R.color.warning
+                Delivery.PROCESSED -> R.string.message_processed to R.color.dim
+                Delivery.NONE -> {
+                    visibility = View.GONE
+                    return
+                }
+            }
+            setText(textRes)
+            setTextColor(context.getColor(colorRes))
+            visibility = View.VISIBLE
+        }
 
         private fun View.place(indent: Int, above: Int) = resources.displayMetrics.density.let {
             updatePaddingRelative(start = ((20 + minOf(indent, 120)) * it).toInt(), top = (above * it).toInt())

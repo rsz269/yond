@@ -157,7 +157,7 @@ class Chat internal constructor(
     private var live: Live? = null
     private var answered: String? = null
     private var users = 0
-    private var isNew = false // we have started it
+    private var starting = false // creating the new session on the daemon
 
     init {
         scope.launch {
@@ -167,7 +167,17 @@ class Chat internal constructor(
                 coroutineScope {
                     live = Live(client, this)
                     try {
-                        this@Chat.id?.let { launch { follow(client, it) } }
+                        val current = this@Chat.id
+                        if (current != null) launch { follow(client, current) }
+                        else if (outgoing.isEmpty()) launch {
+                            try {
+                                start(Live(client, this@coroutineScope))
+                            } catch (e: RpcException) {
+                                if (outgoing.isEmpty()) fail(e.message.orEmpty())
+                            } catch (_: ConnectionException) {
+                                // retried on the next connection
+                            }
+                        }
                         launch { watchLimits(client) }
                         for (message in outgoing.toList()) launch { deliver(client, this@coroutineScope, message) }
                         awaitCancellation()
@@ -181,15 +191,13 @@ class Chat internal constructor(
 
     internal fun retain() { users++ }
 
-    /** What is on its way is still delivered. If the user is [done] and has said nothing, there is nothing to keep. */
+    /** What is on its way is still delivered. */
     fun release(done: Boolean = false) {
         users--
-        val id = id
-        if (done && users <= 0 && isNew && id != null && rows.isEmpty() && outgoing.isEmpty()) backend.discard(id)
         closeIfDone()
     }
 
-    private fun closeIfDone() { if (users <= 0 && outgoing.isEmpty()) close() }
+    private fun closeIfDone() { if (users <= 0 && outgoing.isEmpty() && !starting) close() }
 
     internal fun close() {
         backend.ended(this)
@@ -255,6 +263,12 @@ class Chat internal constructor(
                 listener?.onStatus()
             }
         }
+    }
+
+    /** Gives the conversation a title of the user's own. */
+    fun rename(title: String) {
+        val live = live ?: return fail("Not connected.")
+        act { it.rename(start(live), title) }
     }
 
     /** Gets what has been said in the terminal. */
@@ -478,12 +492,20 @@ class Chat internal constructor(
 
     /** Makes sure that the conversation exists, and returns its id. */
     private suspend fun start(live: Live): String = creating.withLock {
-        id ?: live.client.newSession(cwd, agent).id.also {
-            id = it
-            isNew = true
-            backend.started(this, it)
-            live.scope.launch { follow(live.client, it) }
-            limitsWanted.trySend(Unit)
+        id ?: run {
+            starting = true
+            try {
+                live.client.newSession(cwd, agent).id.also {
+                    id = it
+                    backend.started(this, it)
+                    live.scope.launch { follow(live.client, it) }
+                    limitsWanted.trySend(Unit)
+                    listener?.onStatus()
+                }
+            } finally {
+                starting = false
+                closeIfDone()
+            }
         }
     }
 

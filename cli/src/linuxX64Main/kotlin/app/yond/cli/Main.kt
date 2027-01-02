@@ -26,6 +26,7 @@ private const val USAGE = """Usage:
   yond [new [FOLDER]]     start a conversation, in this folder unless you say otherwise
   yond --agent NAME ...   the same with another agent, such as claude; `yond status` lists them
   yond open ID            go on with one; the first characters of its id are enough
+  yond rename ID TITLE    give a conversation a title of your own
   yond -c                 go on with the latest one in this folder
   yond list [--all]       show conversations, the latest first
   yond status             show what the daemon says about itself
@@ -74,6 +75,10 @@ private suspend fun run(given: List<String>, remote: Boolean) {
         args.isEmpty() || (command == "new" && args.size <= 2) -> chat(daemon(), folder = args.getOrNull(1), agent = agent)
         agent != null -> throw Problem(USAGE)
         command == "open" && args.size == 2 -> chat(daemon()) { find(it, args[1]) }
+        command == "rename" && args.size >= 3 -> connected(daemon()) { client ->
+            val session = find(client.latest(), args[1])
+            client.rename(session.id, args.drop(2).joinToString(" "))
+        }
         args == listOf("-c") -> chat(daemon()) { sessions ->
             sessions.firstOrNull { it.cwd == currentFolder() } ?: throw Problem("There is no conversation in this folder yet.")
         }
