@@ -280,6 +280,7 @@ function setInput(chat, text) {
 function closeActive() {
   const cur = state.active;
   if (!cur) return;
+  if (cur.rendering) cancelAnimationFrame(cur.rendering);
   cur.stream?.close();
   clearInterval(cur.limitsTimer);
   state.active = null;
@@ -325,6 +326,7 @@ function openConversation(id, cwd, agent, initialSession = null) {
 
   $("transcript-items").textContent = "";
   $("transcript-outgoing").textContent = "";
+  $("transcript").scrollTop = 0;
   $("welcome").classList.add("hidden");
   $("chat-pane").classList.remove("hidden");
   $("app").classList.add("in-chat");
@@ -392,10 +394,9 @@ function startFollowing(chat) {
         const wasRunning = chat.conv.running;
         chat.conv.applyEvent(data.seq, data.update);
         if (wasRunning && !chat.conv.running) fetchUsage(chat);
-        if (chat.conv.complete) {
-          chat.loading = false;
-          chat.error = null;
-        }
+        if (!chat.conv.complete) return;
+        chat.loading = false;
+        chat.error = null;
         renderSoon(chat);
       },
       session(data) {
@@ -403,7 +404,8 @@ function startFollowing(chat) {
         const wasRunning = chat.conv.running;
         if (data.session) chat.conv.applySession(data.session);
         if (wasRunning && !chat.conv.running) fetchUsage(chat);
-        if (chat.conv.complete) chat.loading = false;
+        if (!chat.conv.complete) return renderChatStatus();
+        chat.loading = false;
         renderTranscript(false);
         renderChatStatus();
       },
@@ -550,7 +552,7 @@ function renderTranscript(forceAll) {
   empty.classList.toggle("hidden", hasAnything);
   if (!hasAnything) empty.textContent = chat.loading ? t("loading") : t("emptyPrompt");
 
-  if (state.following) scrollToBottom();
+  if (state.following) pin();
 }
 
 function renderAskPanel(chat) {
@@ -617,7 +619,7 @@ function renderAskPanel(chat) {
   nextBtn.textContent = isLast ? t("send") : t("questionNext");
   const hasAnswer = ans.selected.length > 0 || ans.other.trim().length > 0;
   nextBtn.disabled = !hasAnswer;
-  if (state.following) scrollToBottom();
+  if (state.following) pin();
 }
 
 function advanceAsk(chat, pending) {
@@ -1067,7 +1069,7 @@ function renderQuestion(chat, question) {
     btn.addEventListener("click", () => answerPermission(chat, question, opt));
     opts.append(btn);
   }
-  if (state.following) scrollToBottom();
+  if (state.following) pin();
 }
 
 async function answerPermission(chat, question, option) {
