@@ -146,7 +146,7 @@ class Chat internal constructor(
     private val job = Job(parent.coroutineContext[Job])
     private val scope = parent + job
     private var conversation = Conversation(cwd)
-    private var transcript = Transcript(conversation, backend.showThoughts)
+    private var transcript = Transcript(conversation, backend.showThoughts, backend.strings)
     private var latest: Session? = null // as the daemon has described it last
     private var size = FIRST_SIZE // how much of the cache we have read
     private var behind = false // the cache has more at its end than we do
@@ -238,7 +238,7 @@ class Chat internal constructor(
 
     /** A conversation has settings once it exists, so a new one is started. */
     fun loadSettings() {
-        val live = live ?: return fail("Not connected.")
+        val live = live ?: return fail(backend.strings.notConnected)
         act {
             settings = it.settings(start(live))
             listener?.onStatus()
@@ -246,7 +246,7 @@ class Chat internal constructor(
     }
 
     fun choose(setting: String, value: String) {
-        val live = live ?: return fail("Not connected.")
+        val live = live ?: return fail(backend.strings.notConnected)
         error = null
         choosing = true
         listener?.onStatus()
@@ -257,7 +257,7 @@ class Chat internal constructor(
             } catch (e: RpcException) {
                 error = e.message
             } catch (_: ConnectionException) {
-                error = "Not connected."
+                error = backend.strings.notConnected
             } finally {
                 choosing = false
                 listener?.onStatus()
@@ -267,7 +267,7 @@ class Chat internal constructor(
 
     /** Gives the conversation a title of the user's own. */
     fun rename(title: String) {
-        val live = live ?: return fail("Not connected.")
+        val live = live ?: return fail(backend.strings.notConnected)
         act { it.rename(start(live), title) }
     }
 
@@ -285,14 +285,14 @@ class Chat internal constructor(
     fun takeReturned(): String? = returned.also { returned = null }
 
     private fun act(action: suspend (Client) -> Unit) {
-        val live = live ?: return fail("Not connected.")
+        val live = live ?: return fail(backend.strings.notConnected)
         live.scope.launch {
             try {
                 action(live.client)
             } catch (e: RpcException) {
                 fail(e.message.orEmpty())
             } catch (_: ConnectionException) {
-                fail("Not connected.")
+                fail(backend.strings.notConnected)
             }
         }
     }
@@ -316,7 +316,7 @@ class Chat internal constructor(
         val thoughts = backend.showThoughts
         end.before.forEach(conversation::apply)
         end.events.forEach(conversation::apply)
-        Opened(conversation, Transcript(conversation, thoughts).also { it.update(emptyList()) }, end.isAll)
+        Opened(conversation, Transcript(conversation, thoughts, backend.strings).also { it.update(emptyList()) }, end.isAll)
     }
 
     private fun use(opened: Opened) {
@@ -481,7 +481,7 @@ class Chat internal constructor(
         } catch (e: RpcException) {
             returned = listOfNotNull(returned, message.text).joinToString("\n\n")
             attached = (message.attached + attached).take(MAX_ATTACHED)
-            fail("Not sent: ${e.message}")
+            fail(backend.strings.notSent(e.message.orEmpty()))
         } catch (_: ConnectionException) {
             return // for good: it stays, in case the user pairs again
         }

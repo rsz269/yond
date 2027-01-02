@@ -44,6 +44,7 @@ class Backend(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1), // so that files are used in order
     private val lingerMs: Long = 5_000,
+    internal val strings: Strings = Strings.Default,
 ) {
     private val _server = MutableStateFlow(store.load())
     private val _client = MutableStateFlow<Client?>(null)

@@ -556,7 +556,7 @@ export function renderStyled(styled, marker = null) {
   return frag;
 }
 
-export function renderBlock(block, thought, onCopy) {
+export function renderBlock(block, thought, onCopy, copyLabel = "Copy") {
   const wrap = document.createElement("div");
   wrap.className = "md-block" + (thought ? " thought" : "") + (block.place.quotes > 0 ? " quoted" : "");
   const indentPx = Math.min(block.place.quotes * 12 + block.place.indent * 7, 120);
@@ -589,7 +589,7 @@ export function renderBlock(block, thought, onCopy) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn-tiny copy-btn";
-    btn.textContent = "Copy";
+    btn.textContent = copyLabel;
     btn.addEventListener("click", () => onCopy?.(block.code, btn));
     bar.append(lang, btn);
     const pre = document.createElement("pre");

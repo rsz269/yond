@@ -1,6 +1,7 @@
 // Conversation state reducer ported from core/Conversation.kt + app/Transcript.kt.
 
 import { computeDiff, formatDiffLines } from "./diff.js";
+import { t } from "./i18n.js";
 import { clean, isPicturePath, parseMarkdown } from "./markdown.js";
 
 const FENCED_RE = /^(`{3,})[a-z]*\n(?:Exit code (\d+)(?:\n|(?=\n`)))?([\s\S]*?)\n?\1\s*$/;
@@ -88,9 +89,10 @@ export class Conversation {
         }
       }
     }
-    if (call.kind !== "edit" || !paths.length) return clean(call.title).trim() || call.kind || "tool";
+    if (call.kind !== "edit" || !paths.length) return clean(call.title).trim() || call.kind || t("toolFallback");
     const isNew = call.diffs.length > 0 && call.diffs.every((d) => d.isNew);
-    return (isNew ? "Write " : "Edit ") + paths.map((p) => clean(this.relative(p))).join(", ");
+    const joined = paths.map((p) => clean(this.relative(p))).join(", ");
+    return t(isNew ? "writeFiles" : "editFiles", { paths: joined });
   }
 
   clear() {
@@ -430,7 +432,7 @@ export class Conversation {
   describeCall(call) {
     const failed = call.status === "failed" || (call.exitCode != null && call.exitCode !== 0);
     const state = failed ? "failed" : this.running && call.status !== "done" ? "going" : "done";
-    const result = call.exitCode != null && call.exitCode !== 0 ? `exit code ${call.exitCode}` : this.changesText(call.diffs);
+    const result = call.exitCode != null && call.exitCode !== 0 ? t("exitCode", { code: call.exitCode }) : this.changesText(call.diffs);
     const title = this.callTitle(call);
     const cleanedCmd = call.command ? clean(call.command) : title;
     const whole = cleanedCmd !== title || cleanedCmd.length > SHORT_TITLE || cleanedCmd.includes("\n") ? cleanedCmd : null;

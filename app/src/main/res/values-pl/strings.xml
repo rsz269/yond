@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">yond</string>
+    <string name="loading">Ładowanie…</string>
+    <string name="reading">Wczytywanie z telefonu…</string>
+    <string name="reading_older">Wczytywanie starszych wiadomości z telefonu…</string>
+    <string name="fetching">Pobieranie z yondd…</string>
+    <string name="fetching_percent">Pobieranie z yondd… %1$d%%</string>
+    <string name="updating">Synchronizowanie…</string>
+    <string name="sessions_title">Rozmowy</string>
+    <string name="sessions_empty">Brak rozmów</string>
+    <plurals name="older">
+        <item quantity="one">%1$d starsza rozmowa</item>
+        <item quantity="few">%1$d starsze rozmowy</item>
+        <item quantity="many">%1$d starszych rozmów</item>
+        <item quantity="other">%1$d starszych rozmów</item>
+    </plurals>
+    <string name="untitled">Bez tytułu</string>
+    <string name="now">Przed chwilą</string>
+    <string name="status_running">Pracuje</string>
+    <string name="working">Pracuje…</string>
+    <string name="status_terminal">Otwarta w terminalu</string>
+    <string name="terminal_warning">Tylko do odczytu: tej rozmowy używa terminal. Zmiany stamtąd nie pojawiają się tu na żywo.</string>
+    <string name="refresh">Odśwież</string>
+    <string name="status_asks">Wymaga odpowiedzi</string>
+
+    <string name="new_session">Nowa</string>
+    <string name="agent_title">Agent</string>
+    <string name="folder_title">W którym folderze?</string>
+    <string name="folder_other">Inny…</string>
+    <string name="folder_hint">folder lub /pełna/ścieżka</string>
+
+    <string name="rename">Zmień nazwę</string>
+    <string name="rename_title">Zmień nazwę rozmowy</string>
+    <string name="rename_hint">Tytuł</string>
+
+    <string name="delete">Usuń</string>
+    <string name="delete_title">Usunąć „%1$s”?</string>
+    <string name="delete_message">Zostanie usunięta z yondd na komputerze i ze wszystkich sparowanych urządzeń. Agent zachowa własną kopię.</string>
+
+    <string name="conversation_empty">Co ma zrobić agent?</string>
+    <string name="message_hint">Wiadomość</string>
+    <string name="send">Wyślij</string>
+    <string name="message_sending">Wysyłanie…</string>
+    <string name="message_pending">○ Oczekuje</string>
+    <string name="message_processed">✓ Przetworzono</string>
+    <string name="attach">Załącz obrazy</string>
+    <string name="remove_picture">Załączony obraz. Dotknij, aby usunąć.</string>
+    <string name="picture">Obraz</string>
+    <string name="picture_gone">%1$s\nniedostępny</string>
+    <string name="picture_broken">Nie można odczytać tego obrazu.</string>
+    <string name="no_picker">Brak aplikacji do wybierania obrazów.</string>
+    <string name="stop">Stop</string>
+    <string name="copied">Skopiowano</string>
+    <string name="settings">Ustawienia</string>
+    <string name="done">Gotowe</string>
+    <string name="setting_model">Model</string>
+    <string name="setting_thinking">Myślenie</string>
+    <string name="setting_thoughts">Pokaż myśli agenta</string>
+    <string name="setting_accept">Automatycznie akceptuj edycje</string>
+    <string name="setting_accept_all">Akceptuj wszystkie wywołania narzędzi</string>
+    <string name="setting_accept_note">Agent nadal pyta przed uruchomieniem poleceń.</string>
+    <string name="setting_accept_all_note">Agent uruchamia polecenia bez pytania. Może zmienić lub usunąć wszystko w swoim folderze na komputerze oraz korzystać z sieci.</string>
+    <string name="usage_context">Kontekst</string>
+    <string name="usage_session">Sesja</string>
+    <string name="usage_week">Tydzień</string>
+    <string name="usage_session_long">Limit sesji (5 godzin)</string>
+    <string name="usage_week_long">Limit tygodniowy</string>
+    <string name="usage_tokens">Kontekst: wykorzystano %1$d%%\n%2$,d z %3$,d tokenów</string>
+    <string name="usage_used">%1$s: wykorzystano %2$d%%</string>
+    <string name="usage_resets">Reset: %1$s</string>
+    <string name="usage_unknown">%1$s: jeszcze nieznane</string>
+    <string name="plan">Krok %1$d z %2$d: %3$s</string>
+    <plurals name="more_lines">
+        <item quantity="one">… jeszcze %1$d linia</item>
+        <item quantity="few">… jeszcze %1$d linie</item>
+        <item quantity="many">… jeszcze %1$d linii</item>
+        <item quantity="other">… jeszcze %1$d linii</item>
+    </plurals>
+
+    <string name="not_paired">Rozmawiaj z agentem programistycznym na swoim komputerze</string>
+    <string name="pair_title">Sparuj z komputerem</string>
+    <string name="pair_help">Uruchom „yondd pair” na komputerze, a następnie zeskanuj kod QR lub wklej link tutaj. Link działa raz, przez pięć minut.</string>
+    <string name="pair_hint">yond://pair?…</string>
+    <string name="pair_button">Sparuj</string>
+    <string name="pair_with">Ten link dotyczy %1$s.</string>
+    <string name="pair_busy">Parowanie…</string>
+    <string name="scan">Skanuj kod QR</string>
+    <string name="scan_failed">Nie udało się zeskanować: %1$s. Możesz zamiast tego wkleić link.</string>
+    <string name="pair_incomplete">Brakuje części linku. Zeskanuj kod przyciskiem powyżej lub skopiuj cały link.</string>
+    <string name="pair_bad_link">To nie jest link parowania.</string>
+    <string name="pair_rejected">Link został już użyty lub wygasł. Wygeneruj nowy.</string>
+    <string name="unpair">Rozparuj</string>
+    <string name="unpair_title">Rozparować z %1$s?</string>
+    <string name="unpair_message">To urządzenie usunie dane komputera i zapisane rozmowy. Pozostaną one na komputerze. Aby odciąć to urządzenie również tam, uruchom „yondd devices” i „yondd revoke”.</string>
+
+    <string name="state_connecting">Łączenie z %1$s…</string>
+    <string name="agent_starting">Uruchamianie %1$s acp…</string>
+    <string name="agent_restarting">Ponowne uruchamianie %1$s acp…</string>
+    <string name="reason_unreachable">Nie można połączyć się z komputerem</string>
+    <string name="reason_certificate">To nie jest komputer, z którym sparowano to urządzenie</string>
+    <string name="reason_not_paired">Urządzenie nie jest już sparowane. Sparuj ponownie.</string>
+    <string name="reason_protocol">Na komputerze działa inna wersja yondd</string>
+
+    <string name="note_stopped">Zatrzymano.</string>
+    <string name="note_interrupted">Praca agenta została przerwana. Wyślij wiadomość, aby kontynuować.</string>
+    <string name="note_agent_stopped">Agent zatrzymał się: %1$s</string>
+    <string name="note_not_answered">Bez odpowiedzi: %1$s</string>
+    <string name="exit_code">kod wyjścia %1$d</string>
+    <string name="not_connected">Brak połączenia.</string>
+    <string name="not_sent">Nie wysłano: %1$s</string>
+</resources>

@@ -97,4 +97,12 @@
     <string name="reason_certificate">That is not the computer this device was paired with</string>
     <string name="reason_not_paired">No longer paired. Pair again.</string>
     <string name="reason_protocol">The computer runs another version of yondd</string>
+
+    <string name="note_stopped">Stopped.</string>
+    <string name="note_interrupted">The agent was interrupted. Send a message to go on.</string>
+    <string name="note_agent_stopped">The agent stopped: %1$s</string>
+    <string name="note_not_answered">Not answered: %1$s</string>
+    <string name="exit_code">exit code %1$d</string>
+    <string name="not_connected">Not connected.</string>
+    <string name="not_sent">Not sent: %1$s</string>
 </resources>

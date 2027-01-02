@@ -115,6 +115,7 @@ async def test_static_files_and_security(daemon):
             ("/style.css", "text/css"),
             ("/app.js", "text/javascript"),
             ("/api.js", "text/javascript"),
+            ("/i18n.js", "text/javascript"),
             ("/conversation.js", "text/javascript"),
             ("/markdown.js", "text/javascript"),
             ("/diff.js", "text/javascript"),

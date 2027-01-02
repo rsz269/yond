@@ -13,7 +13,7 @@ android {
         // Goes up with every commit, so that one can tell on the phone which build it has.
         versionCode = providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
         versionName = "0.1.$versionCode"
-        androidResources.localeFilters += listOf("en")
+        androidResources.localeFilters += listOf("en", "pl", "de", "fr", "es")
     }
 
     buildTypes {

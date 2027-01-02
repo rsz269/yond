@@ -11,7 +11,7 @@
   <div id="sign-in" class="sign-in hidden">
     <h1>yond</h1>
     <p id="sign-in-error" class="sign-in-error"></p>
-    <p>To sign in, run <code>yondd web</code> in a terminal on this computer and open the link that it shows.</p>
+    <p id="sign-in-help">To sign in, run <code>yondd web</code> in a terminal on this computer and open the link that it shows.</p>
   </div>
   <div id="app" class="app">
     <aside id="sidebar" class="sidebar">
@@ -25,52 +25,52 @@
               <path d="M784 15H837V278H784V262C772 273 756 279 736 279C684 279 645 239 645 182C645 126 685 85 736 85C755 85 772 91 784 101Z M739 136a45 46 0 1 1 0 92a45 46 0 1 1 0-92Z"/>
             </g>
           </svg>
-          <span id="server-status" class="server-status">Connecting…</span>
+          <span id="server-status" class="server-status" data-i18n="connecting">Connecting…</span>
         </div>
         <div class="sidebar-actions">
-          <button id="refresh-sessions-btn" type="button" class="icon-btn" title="Refresh conversations" aria-label="Refresh conversations">↻</button>
-          <button id="new-session-btn" type="button" class="btn-primary">New</button>
+          <button id="refresh-sessions-btn" type="button" class="icon-btn" title="Refresh conversations" aria-label="Refresh conversations" data-i18n-title="refreshTitle" data-i18n-aria="refreshTitle">↻</button>
+          <button id="new-session-btn" type="button" class="btn-primary" data-i18n="newBtn">New</button>
         </div>
       </header>
       <div id="sessions-list" class="sessions-list"></div>
-      <div id="sessions-empty" class="empty-note hidden">Loading…</div>
+      <div id="sessions-empty" class="empty-note hidden" data-i18n="loading">Loading…</div>
     </aside>
 
     <main id="main" class="main">
       <div id="welcome" class="welcome">
-        <p>Select a conversation or start a new one.</p>
+        <p data-i18n="welcomeText">Select a conversation or start a new one.</p>
       </div>
 
       <section id="chat-pane" class="chat-pane hidden">
         <header class="chat-head">
-          <button id="back-btn" type="button" class="icon-btn mobile-only" aria-label="Back to conversations">←</button>
+          <button id="back-btn" type="button" class="icon-btn mobile-only" aria-label="Back to conversations" data-i18n-aria="backAria">←</button>
           <div class="chat-title-wrap">
             <div class="chat-title-row">
-              <h1 id="chat-title" class="chat-title" title="Rename conversation">New</h1>
-              <button id="rename-btn" type="button" class="icon-btn icon-btn-sm" title="Rename conversation" aria-label="Rename conversation">✎</button>
+              <h1 id="chat-title" class="chat-title" title="Rename conversation" data-i18n-title="renameTitle">New</h1>
+              <button id="rename-btn" type="button" class="icon-btn icon-btn-sm" title="Rename conversation" aria-label="Rename conversation" data-i18n-title="renameTitle" data-i18n-aria="renameTitle">✎</button>
             </div>
             <div id="chat-subtitle" class="chat-subtitle"></div>
           </div>
-          <button id="settings-btn" type="button" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
+          <button id="settings-btn" type="button" class="icon-btn" title="Settings" aria-label="Settings" data-i18n-title="settingsTitle" data-i18n-aria="settingsTitle">⚙</button>
         </header>
 
-        <div id="usage-bar" class="usage-bar hidden" role="button" tabindex="0" title="Show usage details">
+        <div id="usage-bar" class="usage-bar hidden" role="button" tabindex="0" title="Show usage details" data-i18n-title="usageBarTitle">
           <span id="usage-model" class="usage-model"></span>
           <div class="meters">
-            <div id="meter-context" class="meter"><span class="meter-label">Context</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
-            <div id="meter-session" class="meter"><span class="meter-label">Session</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
-            <div id="meter-week" class="meter"><span class="meter-label">Week</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
+            <div id="meter-context" class="meter"><span class="meter-label" data-i18n="usageContext">Context</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
+            <div id="meter-session" class="meter"><span class="meter-label" data-i18n="usageSession">Session</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
+            <div id="meter-week" class="meter"><span class="meter-label" data-i18n="usageWeek">Week</span><span class="meter-track"><span class="meter-fill"></span></span><span class="meter-pct"></span></div>
           </div>
         </div>
 
-        <div id="syncing" class="syncing hidden">Syncing…</div>
-        <div id="error-bar" class="error-bar hidden" role="button" title="Click to dismiss"></div>
+        <div id="syncing" class="syncing hidden" data-i18n="syncing">Syncing…</div>
+        <div id="error-bar" class="error-bar hidden" role="button" title="Click to dismiss" data-i18n-title="clickToDismiss"></div>
 
         <div id="transcript" class="transcript">
           <div id="transcript-empty" class="empty-note hidden"></div>
           <div id="transcript-items" class="transcript-items"></div>
           <div id="transcript-outgoing" class="transcript-outgoing"></div>
-          <div id="working-indicator" class="working-indicator hidden"><span class="dot"></span><span>Working…</span></div>
+          <div id="working-indicator" class="working-indicator hidden"><span class="dot"></span><span data-i18n="working">Working…</span></div>
         </div>
 
         <div id="plan-bar" class="plan-bar hidden"></div>
@@ -83,18 +83,18 @@
         </div>
 
         <div id="terminal-bar" class="terminal-bar hidden">
-          <span class="terminal-text">Read-only: a terminal is using this conversation. What happens there does not show here in real time.</span>
-          <button id="terminal-refresh-btn" type="button" class="btn-secondary">Refresh</button>
+          <span class="terminal-text" data-i18n="terminalWarning">Read-only: a terminal is using this conversation. What happens there does not show here in real time.</span>
+          <button id="terminal-refresh-btn" type="button" class="btn-secondary" data-i18n="refresh">Refresh</button>
         </div>
 
         <div id="composer" class="composer">
           <div id="attached-strip" class="attached-strip hidden"></div>
           <div class="composer-row">
             <input id="file-input" type="file" accept="image/*" multiple class="hidden">
-            <button id="attach-btn" type="button" class="icon-btn" title="Attach pictures" aria-label="Attach pictures">＋</button>
-            <textarea id="message-input" class="message-input" rows="1" placeholder="Message"></textarea>
-            <button id="stop-btn" type="button" class="btn-danger hidden">Stop</button>
-            <button id="send-btn" type="button" class="btn-primary">Send</button>
+            <button id="attach-btn" type="button" class="icon-btn" title="Attach pictures" aria-label="Attach pictures" data-i18n-title="attachPictures" data-i18n-aria="attachPictures">＋</button>
+            <textarea id="message-input" class="message-input" rows="1" placeholder="Message" data-i18n-placeholder="messagePlaceholder"></textarea>
+            <button id="stop-btn" type="button" class="btn-danger hidden" data-i18n="stop">Stop</button>
+            <button id="send-btn" type="button" class="btn-primary" data-i18n="send">Send</button>
           </div>
         </div>
       </section>
@@ -104,22 +104,22 @@
   <!-- New conversation modal -->
   <dialog id="new-dialog" class="dialog">
     <form method="dialog" class="dialog-body">
-      <h2 class="dialog-title">New conversation</h2>
+      <h2 class="dialog-title" data-i18n="newDialogTitle">New conversation</h2>
       <div id="new-agent-section" class="field hidden">
-        <span class="field-label">Agent</span>
+        <span class="field-label" data-i18n="agentLabel">Agent</span>
         <div id="new-agents" class="radio-group"></div>
       </div>
       <div class="field">
-        <span class="field-label">In which folder?</span>
+        <span class="field-label" data-i18n="folderQuestion">In which folder?</span>
         <div id="folder-list" class="folder-list"></div>
       </div>
       <div class="field">
-        <label class="field-label" for="folder-input">Folder or /full/path</label>
-        <input id="folder-input" type="text" class="text-input" placeholder="folder or /full/path" autocomplete="off">
+        <label class="field-label" for="folder-input" data-i18n="folderInputLabel">Folder or /full/path</label>
+        <input id="folder-input" type="text" class="text-input" placeholder="folder or /full/path" data-i18n-placeholder="folderInputPlaceholder" autocomplete="off">
       </div>
       <div class="dialog-actions">
-        <button type="button" class="btn-secondary" data-close>Cancel</button>
-        <button id="new-start-btn" type="submit" class="btn-primary">Start</button>
+        <button type="button" class="btn-secondary" data-close data-i18n="cancel">Cancel</button>
+        <button id="new-start-btn" type="submit" class="btn-primary" data-i18n="start">Start</button>
       </div>
     </form>
   </dialog>
@@ -127,31 +127,35 @@
   <!-- Settings modal -->
   <dialog id="settings-dialog" class="dialog">
     <div class="dialog-body">
-      <h2 class="dialog-title">Settings</h2>
+      <h2 class="dialog-title" data-i18n="settingsDialogTitle">Settings</h2>
       <div id="setting-model-row" class="field hidden">
-        <label class="field-label" for="setting-model">Model</label>
+        <label class="field-label" for="setting-model" data-i18n="modelLabel">Model</label>
         <select id="setting-model" class="select-input"></select>
       </div>
       <div id="setting-thinking-row" class="field hidden">
-        <label class="field-label" for="setting-thinking">Thinking</label>
+        <label class="field-label" for="setting-thinking" data-i18n="thinkingLabel">Thinking</label>
         <select id="setting-thinking" class="select-input"></select>
       </div>
       <label id="setting-accept-row" class="switch-row hidden">
-        <span>Accept edits automatically</span>
+        <span data-i18n="acceptEdits">Accept edits automatically</span>
         <input id="setting-accept" type="checkbox">
       </label>
       <label id="setting-accept-all-row" class="switch-row hidden">
-        <span>Accept all tool calls</span>
+        <span data-i18n="acceptAll">Accept all tool calls</span>
         <input id="setting-accept-all" type="checkbox">
       </label>
       <p id="setting-note" class="setting-note hidden"></p>
       <label class="switch-row">
-        <span>Show what the agent thinks</span>
+        <span data-i18n="showThoughts">Show what the agent thinks</span>
         <input id="setting-thoughts" type="checkbox">
       </label>
+      <div class="field">
+        <label class="field-label" for="setting-language" data-i18n="languageLabel">Language</label>
+        <select id="setting-language" class="select-input"></select>
+      </div>
       <p id="setting-status" class="setting-status hidden"></p>
       <div class="dialog-actions">
-        <button type="button" class="btn-primary" data-close>Done</button>
+        <button type="button" class="btn-primary" data-close data-i18n="done">Done</button>
       </div>
     </div>
   </dialog>
@@ -159,10 +163,10 @@
   <!-- Usage modal -->
   <dialog id="usage-dialog" class="dialog">
     <div class="dialog-body">
-      <h2 id="usage-dialog-title" class="dialog-title">Usage</h2>
+      <h2 id="usage-dialog-title" class="dialog-title" data-i18n="usageTitle">Usage</h2>
       <pre id="usage-dialog-body" class="usage-details"></pre>
       <div class="dialog-actions">
-        <button type="button" class="btn-primary" data-close>OK</button>
+        <button type="button" class="btn-primary" data-close data-i18n="ok">OK</button>
       </div>
     </div>
   </dialog>
@@ -170,14 +174,14 @@
   <!-- Rename conversation modal -->
   <dialog id="rename-dialog" class="dialog">
     <form method="dialog" class="dialog-body">
-      <h2 class="dialog-title">Rename conversation</h2>
+      <h2 class="dialog-title" data-i18n="renameDialogTitle">Rename conversation</h2>
       <div class="field">
-        <label class="field-label" for="rename-input">Title</label>
-        <input id="rename-input" type="text" class="text-input" placeholder="Conversation title" autocomplete="off">
+        <label class="field-label" for="rename-input" data-i18n="titleLabel">Title</label>
+        <input id="rename-input" type="text" class="text-input" placeholder="Conversation title" data-i18n-placeholder="titlePlaceholder" autocomplete="off">
       </div>
       <div class="dialog-actions">
-        <button type="button" class="btn-secondary" data-close>Cancel</button>
-        <button id="rename-save-btn" type="submit" class="btn-primary">Rename</button>
+        <button type="button" class="btn-secondary" data-close data-i18n="cancel">Cancel</button>
+        <button id="rename-save-btn" type="submit" class="btn-primary" data-i18n="renameBtn">Rename</button>
       </div>
     </form>
   </dialog>
@@ -185,18 +189,18 @@
   <!-- Delete confirm modal -->
   <dialog id="delete-dialog" class="dialog">
     <div class="dialog-body">
-      <h2 id="delete-dialog-title" class="dialog-title">Delete conversation?</h2>
-      <p class="dialog-text">It is deleted from yondd and from all paired devices. The agent keeps its own copy.</p>
+      <h2 id="delete-dialog-title" class="dialog-title" data-i18n="deleteDialogTitle">Delete conversation?</h2>
+      <p class="dialog-text" data-i18n="deleteDialogText">It is deleted from yondd and from all paired devices. The agent keeps its own copy.</p>
       <div class="dialog-actions">
-        <button type="button" class="btn-secondary" data-close>Cancel</button>
-        <button id="delete-confirm-btn" type="button" class="btn-danger">Delete</button>
+        <button type="button" class="btn-secondary" data-close data-i18n="cancel">Cancel</button>
+        <button id="delete-confirm-btn" type="button" class="btn-danger" data-i18n="deleteBtn">Delete</button>
       </div>
     </div>
   </dialog>
 
   <!-- Picture lightbox -->
   <dialog id="picture-dialog" class="lightbox">
-    <button type="button" class="lightbox-close icon-btn" data-close aria-label="Close">×</button>
+    <button type="button" class="lightbox-close icon-btn" data-close aria-label="Close" data-i18n-aria="close">×</button>
     <div class="lightbox-stage">
       <img id="lightbox-img" alt="Picture">
     </div>

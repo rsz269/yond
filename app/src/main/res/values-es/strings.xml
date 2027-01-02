@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">yond</string>
+    <string name="loading">Cargando…</string>
+    <string name="reading">Cargando desde este teléfono…</string>
+    <string name="reading_older">Cargando mensajes anteriores desde este teléfono…</string>
+    <string name="fetching">Obteniendo de yondd…</string>
+    <string name="fetching_percent">Obteniendo de yondd… %1$d%%</string>
+    <string name="updating">Sincronizando…</string>
+    <string name="sessions_title">Conversaciones</string>
+    <string name="sessions_empty">Aún no hay conversaciones</string>
+    <plurals name="older">
+        <item quantity="one">%1$d conversación anterior</item>
+        <item quantity="other">%1$d conversaciones anteriores</item>
+    </plurals>
+    <string name="untitled">Sin título</string>
+    <string name="now">Ahora mismo</string>
+    <string name="status_running">Trabajando</string>
+    <string name="working">Trabajando…</string>
+    <string name="status_terminal">Abierta en una terminal</string>
+    <string name="terminal_warning">Solo lectura: una terminal está usando esta conversación. Lo que ocurre allí no se muestra aquí en tiempo real.</string>
+    <string name="refresh">Actualizar</string>
+    <string name="status_asks">Necesita respuesta</string>
+
+    <string name="new_session">Nueva</string>
+    <string name="agent_title">Agente</string>
+    <string name="folder_title">¿En qué carpeta?</string>
+    <string name="folder_other">Otra…</string>
+    <string name="folder_hint">carpeta o /ruta/completa</string>
+
+    <string name="rename">Renombrar</string>
+    <string name="rename_title">Renombrar conversación</string>
+    <string name="rename_hint">Título</string>
+
+    <string name="delete">Eliminar</string>
+    <string name="delete_title">¿Eliminar «%1$s»?</string>
+    <string name="delete_message">Se elimina de yondd en el equipo y de todos los dispositivos vinculados. El agente conserva su propia copia.</string>
+
+    <string name="conversation_empty">¿Qué debe hacer el agente?</string>
+    <string name="message_hint">Mensaje</string>
+    <string name="send">Enviar</string>
+    <string name="message_sending">Enviando…</string>
+    <string name="message_pending">○ Pendiente</string>
+    <string name="message_processed">✓ Procesado</string>
+    <string name="attach">Adjuntar imágenes</string>
+    <string name="remove_picture">Imagen adjunta. Toca para quitarla.</string>
+    <string name="picture">Imagen</string>
+    <string name="picture_gone">%1$s\nno disponible</string>
+    <string name="picture_broken">No se puede leer esta imagen.</string>
+    <string name="no_picker">No hay ninguna aplicación para elegir imágenes.</string>
+    <string name="stop">Detener</string>
+    <string name="copied">Copiado</string>
+    <string name="settings">Ajustes</string>
+    <string name="done">Listo</string>
+    <string name="setting_model">Modelo</string>
+    <string name="setting_thinking">Razonamiento</string>
+    <string name="setting_thoughts">Mostrar lo que piensa el agente</string>
+    <string name="setting_accept">Aceptar cambios automáticamente</string>
+    <string name="setting_accept_all">Aceptar todas las llamadas a herramientas</string>
+    <string name="setting_accept_note">El agente sigue preguntando antes de ejecutar comandos.</string>
+    <string name="setting_accept_all_note">El agente ejecuta comandos sin preguntar. Puede cambiar o eliminar cualquier archivo de su carpeta en el equipo y usar la red.</string>
+    <string name="usage_context">Contexto</string>
+    <string name="usage_session">Sesión</string>
+    <string name="usage_week">Semana</string>
+    <string name="usage_session_long">Límite de sesión (5 horas)</string>
+    <string name="usage_week_long">Límite semanal</string>
+    <string name="usage_tokens">Contexto: %1$d%% usado\n%2$,d de %3$,d tokens</string>
+    <string name="usage_used">%1$s: %2$d%% usado</string>
+    <string name="usage_resets">Se restablece: %1$s</string>
+    <string name="usage_unknown">%1$s: aún no disponible</string>
+    <string name="plan">Paso %1$d de %2$d: %3$s</string>
+    <plurals name="more_lines">
+        <item quantity="one">… %1$d línea más</item>
+        <item quantity="other">… %1$d líneas más</item>
+    </plurals>
+
+    <string name="not_paired">Habla con el agente de programación en tu equipo</string>
+    <string name="pair_title">Vincular con un equipo</string>
+    <string name="pair_help">Ejecuta «yondd pair» en el equipo y luego escanea el código QR o pega el enlace aquí. El enlace funciona una vez, durante cinco minutos.</string>
+    <string name="pair_hint">yond://pair?…</string>
+    <string name="pair_button">Vincular</string>
+    <string name="pair_with">Este enlace es para %1$s.</string>
+    <string name="pair_busy">Vinculando…</string>
+    <string name="scan">Escanear código QR</string>
+    <string name="scan_failed">No se pudo escanear: %1$s. Puedes pegar el enlace en su lugar.</string>
+    <string name="pair_incomplete">Falta parte del enlace. Escanea el código con el botón de arriba o copia el enlace completo.</string>
+    <string name="pair_bad_link">Eso no es un enlace de vinculación.</string>
+    <string name="pair_rejected">El enlace ya se usó o ha caducado. Crea uno nuevo.</string>
+    <string name="unpair">Desvincular</string>
+    <string name="unpair_title">¿Desvincular de %1$s?</string>
+    <string name="unpair_message">Este dispositivo olvida el equipo y las conversaciones guardadas. Permanecen en el equipo. Para revocar este dispositivo también allí, ejecuta «yondd devices» y «yondd revoke».</string>
+
+    <string name="state_connecting">Conectando con %1$s…</string>
+    <string name="agent_starting">Iniciando %1$s acp…</string>
+    <string name="agent_restarting">Reiniciando %1$s acp…</string>
+    <string name="reason_unreachable">No se puede conectar con el equipo</string>
+    <string name="reason_certificate">Este no es el equipo con el que se vinculó este dispositivo</string>
+    <string name="reason_not_paired">Ya no está vinculado. Vuelve a vincularlo.</string>
+    <string name="reason_protocol">El equipo ejecuta otra versión de yondd</string>
+
+    <string name="note_stopped">Detenido.</string>
+    <string name="note_interrupted">El agente se interrumpió. Envía un mensaje para continuar.</string>
+    <string name="note_agent_stopped">El agente se detuvo: %1$s</string>
+    <string name="note_not_answered">Sin respuesta: %1$s</string>
+    <string name="exit_code">código de salida %1$d</string>
+    <string name="not_connected">Sin conexión.</string>
+    <string name="not_sent">No enviado: %1$s</string>
+</resources>

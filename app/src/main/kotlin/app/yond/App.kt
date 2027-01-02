@@ -17,7 +17,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 class App : Application() {
     /** For coroutines on the main thread. */
     val scope = CoroutineScope(SupervisorJob() + Handler(Looper.getMainLooper()).let { handler -> Executor { handler.post(it) } }.asCoroutineDispatcher())
-    val backend by lazy { Backend(PreferencesStore(this), File(filesDir, "servers"), scope) }
+    val backend by lazy { Backend(PreferencesStore(this), File(filesDir, "servers"), scope, strings = AndroidStrings(this)) }
     val thumbnails by lazy { Thumbnails(backend) }
 
     override fun onCreate() {
@@ -45,4 +45,14 @@ private class PreferencesStore(context: Context) : ServerStore {
         set(value) = preferences.edit().putBoolean("thoughts", value).apply()
     override fun load() = preferences.getString("server", null)?.let(PairedServer::fromJson)
     override fun save(server: PairedServer?) = preferences.edit().putString("server", server?.toJson()).apply()
+}
+
+private class AndroidStrings(private val context: Context) : Strings {
+    override val stopped: String get() = context.getString(R.string.note_stopped)
+    override val interrupted: String get() = context.getString(R.string.note_interrupted)
+    override fun agentStopped(reason: String) = context.getString(R.string.note_agent_stopped, reason)
+    override fun notAnswered(title: String) = context.getString(R.string.note_not_answered, title)
+    override fun exitCode(code: Int) = context.getString(R.string.exit_code, code)
+    override val notConnected: String get() = context.getString(R.string.not_connected)
+    override fun notSent(error: String) = context.getString(R.string.not_sent, error)
 }

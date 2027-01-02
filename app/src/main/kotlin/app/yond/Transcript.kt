@@ -53,8 +53,23 @@ class Question(val title: String, val command: String?, val lines: List<Line>)
 /** From row [start] on, [removed] have been replaced by [inserted]. */
 data class Change(val start: Int, val removed: Int, val inserted: Int)
 
+/** Localized copy for [Transcript] and [Chat], with English defaults for non-Android tests. */
+interface Strings {
+    val stopped: String get() = "Stopped."
+    val interrupted: String get() = "The agent was interrupted. Send a message to go on."
+    fun agentStopped(reason: String): String = "The agent stopped: $reason"
+    fun notAnswered(title: String): String = "Not answered: $title"
+    fun exitCode(code: Int): String = "exit code $code"
+    val notConnected: String get() = "Not connected."
+    fun notSent(error: String): String = "Not sent: $error"
+
+    companion object {
+        val Default = object : Strings {}
+    }
+}
+
 /** Turns a conversation into rows, and again only what has changed of it. With or without the agent's [thoughts]. */
-class Transcript(private val conversation: Conversation, private var thoughts: Boolean = true) {
+class Transcript(private val conversation: Conversation, private var thoughts: Boolean = true, private val strings: Strings = Strings.Default) {
     private val list = ArrayList<Row>()
     private val starts = ArrayList<Int>() // the first row of each item
     private var end = 0 // of the items' rows; those of messages on their way follow
@@ -129,9 +144,9 @@ class Transcript(private val conversation: Conversation, private var thoughts: B
         is Permission -> listOfNotNull(answer(item))
         is Ending -> listOf(
             when (item.reason) {
-                "cancelled" -> Row.Note("Stopped.", Row.Note.Kind.STOPPED)
-                "interrupted" -> Row.Note("The agent was interrupted. Send a message to go on.", Row.Note.Kind.STOPPED)
-                else -> Row.Note(clean("The agent stopped: ${item.error ?: item.reason.replace('_', ' ')}"), Row.Note.Kind.ERROR)
+                "cancelled" -> Row.Note(strings.stopped, Row.Note.Kind.STOPPED)
+                "interrupted" -> Row.Note(strings.interrupted, Row.Note.Kind.STOPPED)
+                else -> Row.Note(clean(strings.agentStopped(item.error ?: item.reason.replace('_', ' '))), Row.Note.Kind.ERROR)
             },
         )
     }
@@ -168,7 +183,7 @@ class Transcript(private val conversation: Conversation, private var thoughts: B
         val title = conversation.title(request.call)
         return when (request.state) {
             Permission.State.WAITING -> null // it is asked elsewhere
-            Permission.State.CANCELLED -> Row.Note("Not answered: $title", Row.Note.Kind.REFUSED)
+            Permission.State.CANCELLED -> Row.Note(strings.notAnswered(title), Row.Note.Kind.REFUSED)
             Permission.State.ANSWERED -> Row.Note(
                 request.answer?.let { clean(it.name) + ": " }.orEmpty() + title,
                 if (request.answer?.allows == false) Row.Note.Kind.REFUSED else Row.Note.Kind.ALLOWED,
@@ -182,7 +197,7 @@ class Transcript(private val conversation: Conversation, private var thoughts: B
             conversation.running && call.status != ToolCall.Status.DONE -> Row.Call.State.GOING
             else -> Row.Call.State.DONE
         }
-        val result = call.exitCode?.takeIf { it != 0 }?.let { "exit code $it" } ?: changes(call.diffs)
+        val result = call.exitCode?.takeIf { it != 0 }?.let(strings::exitCode) ?: changes(call.diffs)
         val title = conversation.title(call)
         // The title gets one line, so what may not fit is among the details.
         val whole = (call.command?.let(::clean) ?: title).takeIf { it != title || it.length > SHORT_TITLE || '\n' in it }
