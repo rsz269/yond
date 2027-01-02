@@ -111,6 +111,18 @@ class ConversationTest {
         assertEquals("ls" to ToolCall.Status.FAILED, tool.title to tool.status)
     }
 
+    @Test fun askQuestionShowsQuestionAndOptions() {
+        add(
+            """{"sessionUpdate":"tool_call","toolCallId":"q1","title":"Run ask_question","status":"failed",
+            "rawInput":{"questions":[{"question":"Which target?","options":["(Recommended) Release","Debug"]}]},
+            "rawOutput":{"error":"not interactive"}}""",
+        )
+        val tool = item<ToolCall>(0)
+        assertEquals("Which target?", tool.title)
+        assertEquals("Which target?\n1. (Recommended) Release\n2. Debug", tool.command)
+        assertEquals("not interactive", tool.output)
+    }
+
     @Test fun claudesCommands() {
         fun result(text: String): ToolCall {
             add("""{"sessionUpdate":"tool_call_update","toolCallId":"c","rawInput":{"command":"ls"},"content":[{"type":"content","content":{"type":"text","text":"$text"}}]}""")

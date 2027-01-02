@@ -368,8 +368,20 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
             "completed" -> call.status = ToolCall.Status.DONE
             "failed" -> call.status = ToolCall.Status.FAILED
         }
-        data.obj("rawInput").let { input -> (input.text("CommandLine") ?: input.text("command"))?.let { call.command = it } }
-        data.obj("rawOutput").int("exit_code")?.let { call.exitCode = it }
+        data.obj("rawInput")?.let { input ->
+            (input.text("CommandLine") ?: input.text("command"))?.let { call.command = it }
+            input.list("questions")?.let { questions ->
+                formatQuestions(questions)?.let { formatted ->
+                    call.command = formatted
+                    val firstQ = questions.firstNotNullOfOrNull { it.text("question")?.trim()?.ifEmpty { null } }
+                    if (firstQ != null && (call.title.isBlank() || GENERIC_QUESTION.matches(call.title.trim()))) call.title = firstQ
+                }
+            }
+        }
+        data.obj("rawOutput")?.let { out ->
+            out.int("exit_code")?.let { call.exitCode = it }
+            if (call.output.isEmpty()) (out.text("error") ?: out.text("message"))?.let { call.output = it }
+        }
         data.list("locations")?.let { found -> call.paths = found.mapNotNull { it.text("path") } }
         val content = data.list("content") ?: return showFiles(call, data)
         call.shown = content.mapNotNull { Picture.of(it.obj("content")) }
@@ -405,8 +417,27 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
         Step(it.text(title).orEmpty(), status)
     }
 
+    private fun formatQuestions(questions: List<JsonElement>): String? {
+        val blocks = questions.mapNotNull { q ->
+            val obj = q as? JsonObject ?: return@mapNotNull null
+            val text = obj.text("question")?.trim().orEmpty()
+            val opts = obj.list("options").orEmpty().mapIndexedNotNull { idx, opt ->
+                val raw = (opt as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+                if (raw != null) "${idx + 1}. $raw"
+                else (opt as? JsonObject)?.let { o ->
+                    val label = o.text("label") ?: o.text("name") ?: return@let null
+                    val desc = o.text("description")?.takeIf { it.isNotEmpty() }?.let { " — $it" }.orEmpty()
+                    "${idx + 1}. $label$desc"
+                }
+            }
+            (listOf(text).filter { it.isNotEmpty() } + opts).joinToString("\n").ifEmpty { null }
+        }
+        return blocks.joinToString("\n\n").ifEmpty { null }
+    }
+
     private companion object {
         /** All of it in a block of code, which may begin with how the command ended. */
         val FENCED = Regex("(`{3,})[a-z]*\\n(?:Exit code (\\d+)(?:\\n|(?=\\n`)))?([\\s\\S]*?)\\n?\\1\\s*")
+        val GENERIC_QUESTION = Regex("^(?:Run )?(?:ask_question|AskUserQuestion)$", RegexOption.IGNORE_CASE)
     }
 }

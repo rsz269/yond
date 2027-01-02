@@ -946,6 +946,7 @@ class Hub:
 
     async def _on_request(self, method: str, params: dict) -> dict:
         if method != "session/request_permission":
+            log.warning("unsupported agent request: %s", method)
             raise RpcError(rpc.METHOD_NOT_FOUND, f"Not supported: {method}")
         before = params.pop("_yond", None)  # the request's id, if the hub before us has asked already
         id, request_id = params["sessionId"], before or str(uuid.uuid4())

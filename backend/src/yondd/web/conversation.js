@@ -16,6 +16,31 @@ function pictureOf(content) {
   return null;
 }
 
+function formatQuestions(questions) {
+  if (!Array.isArray(questions) || !questions.length) return null;
+  const blocks = [];
+  for (const q of questions) {
+    if (!q || typeof q !== "object") continue;
+    const text = typeof q.question === "string" ? q.question.trim() : "";
+    const opts = Array.isArray(q.options)
+      ? q.options
+          .map((opt, idx) => {
+            if (typeof opt === "string") return `${idx + 1}. ${opt}`;
+            if (opt && typeof opt === "object") {
+              const label = typeof opt.label === "string" ? opt.label : typeof opt.name === "string" ? opt.name : "";
+              const desc = typeof opt.description === "string" && opt.description ? ` — ${opt.description}` : "";
+              return label ? `${idx + 1}. ${label}${desc}` : null;
+            }
+            return null;
+          })
+          .filter(Boolean)
+      : [];
+    const lines = [text, ...opts].filter(Boolean);
+    if (lines.length) blocks.push(lines.join("\n"));
+  }
+  return blocks.length ? blocks.join("\n\n") : null;
+}
+
 function parseSteps(entries, titleKey) {
   return (entries || []).map((e) => {
     const raw = e?.status;
@@ -382,9 +407,19 @@ export class Conversation {
     if (rawIn && typeof rawIn === "object") {
       const cmd = rawIn.CommandLine ?? rawIn.command;
       if (typeof cmd === "string") call.command = cmd;
+      const asked = formatQuestions(rawIn.questions);
+      if (asked) {
+        call.command = asked;
+        const firstQ = rawIn.questions.find((q) => typeof q?.question === "string" && q.question.trim())?.question?.trim();
+        if (firstQ && (!call.title || /^(Run )?(ask_question|AskUserQuestion)$/i.test(call.title.trim()))) {
+          call.title = firstQ;
+        }
+      }
     }
-    if (data.rawOutput && typeof data.rawOutput.exit_code === "number") {
-      call.exitCode = data.rawOutput.exit_code;
+    if (data.rawOutput && typeof data.rawOutput === "object") {
+      if (typeof data.rawOutput.exit_code === "number") call.exitCode = data.rawOutput.exit_code;
+      const rawErr = typeof data.rawOutput.error === "string" ? data.rawOutput.error : typeof data.rawOutput.message === "string" ? data.rawOutput.message : null;
+      if (rawErr && !call.output) call.output = rawErr;
     }
     if (Array.isArray(data.locations)) {
       call.paths = data.locations.map((l) => l?.path).filter((p) => typeof p === "string");
