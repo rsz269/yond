@@ -114,13 +114,23 @@ class ConversationTest {
     @Test fun askQuestionShowsQuestionAndOptions() {
         add(
             """{"sessionUpdate":"tool_call","toolCallId":"q1","title":"Run ask_question","status":"failed",
-            "rawInput":{"questions":[{"question":"Which target?","options":["(Recommended) Release","Debug"]}]},
+            "rawInput":{"questions":[
+                {"question":"Which target?","options":["(Recommended) Release","Debug"]},
+                {"question":"Extras?","is_multi_select":true,"options":["Logs","Metrics"]}
+            ]},
             "rawOutput":{"error":"not interactive"}}""",
         )
         val tool = item<ToolCall>(0)
         assertEquals("Which target?", tool.title)
-        assertEquals("Which target?\n1. (Recommended) Release\n2. Debug", tool.command)
+        assertEquals("Which target?\n1. (Recommended) Release\n2. Debug\n\nExtras?\n1. Logs\n2. Metrics", tool.command)
         assertEquals("not interactive", tool.output)
+        val pending = conversation.pendingQuestions!!
+        assertEquals("q1", pending.callId)
+        assertEquals(2, pending.questions.size)
+        assertEquals(false to true, pending.questions[0].multiSelect to pending.questions[1].multiSelect)
+        // Hidden once the user replies.
+        say("Release", "u1", "user_message")
+        assertNull(conversation.pendingQuestions)
     }
 
     @Test fun claudesCommands() {

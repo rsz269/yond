@@ -82,6 +82,21 @@
           <div id="question-options" class="question-options"></div>
         </div>
 
+        <div id="ask-panel" class="ask-panel hidden">
+          <div class="ask-head">
+            <span id="ask-progress" class="ask-progress"></span>
+            <button id="ask-dismiss-btn" type="button" class="icon-btn icon-btn-sm" title="Close" aria-label="Close" data-i18n-title="close" data-i18n-aria="close">×</button>
+          </div>
+          <div id="ask-question" class="ask-question"></div>
+          <div id="ask-hint" class="ask-hint hidden" data-i18n="questionMultiHint">Select one or more</div>
+          <div id="ask-options" class="ask-options"></div>
+          <div class="ask-other-row">
+            <input id="ask-other" type="text" class="text-input ask-other-input" placeholder="Other answer…" data-i18n-placeholder="questionOtherPlaceholder" autocomplete="off">
+            <button id="ask-back-btn" type="button" class="btn-secondary hidden" data-i18n="questionBack">Back</button>
+            <button id="ask-next-btn" type="button" class="btn-primary" data-i18n="questionNext">Next</button>
+          </div>
+        </div>
+
         <div id="terminal-bar" class="terminal-bar hidden">
           <span class="terminal-text" data-i18n="terminalWarning">Read-only: a terminal is using this conversation. What happens there does not show here in real time.</span>
           <button id="terminal-refresh-btn" type="button" class="btn-secondary" data-i18n="refresh">Refresh</button>

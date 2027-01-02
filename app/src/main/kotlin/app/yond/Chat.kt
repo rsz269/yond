@@ -6,6 +6,7 @@ import app.yond.core.ConnectionException
 import app.yond.core.Context
 import app.yond.core.Conversation
 import app.yond.core.Limit
+import app.yond.core.PendingQuestions
 import app.yond.core.Permission
 import app.yond.core.Picture
 import app.yond.core.RpcException
@@ -119,6 +120,9 @@ class Chat internal constructor(
     /** What the agent asks, for the user to [answer]. */
     val question: Permission? get() = conversation.waiting?.takeIf { it.requestId != answered }
     fun describe(question: Permission): Question = transcript.question(question)
+
+    /** Unanswered multiple-choice questions from an ask_question / AskUserQuestion tool call. */
+    val pendingQuestions: PendingQuestions? get() = if (outgoing.isEmpty()) conversation.pendingQuestions else null
 
     /** What went wrong last, until [send] or [clearError]. */
     var error: String? = null

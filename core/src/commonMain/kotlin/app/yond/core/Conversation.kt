@@ -66,7 +66,19 @@ class ToolCall internal constructor() : Item {
     /** The files it is about. */
     var paths: List<String> = emptyList()
         internal set
+
+    /** Interactive questions from an ask_question / AskUserQuestion tool call, if any. */
+    var questions: List<AskedQuestion> = emptyList()
+        internal set
 }
+
+/** One multiple-choice question from an agent's ask_question / AskUserQuestion tool call. */
+class AskedQuestion(val question: String, val options: List<Option>, val multiSelect: Boolean = false) {
+    class Option(val label: String, val description: String? = null)
+}
+
+/** A batch of unanswered questions from [callId]. */
+class PendingQuestions(val callId: String, val questions: List<AskedQuestion>)
 
 class Permission internal constructor(val requestId: String, val call: ToolCall, val options: List<Option>, internal val seq: Long) : Item {
     /** [allows] is for showing; null if the agent did not say. */
@@ -143,6 +155,18 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
 
     /** The oldest request that waits for an answer. */
     val waiting: Permission? get() = list.firstNotNullOfOrNull { item -> (item as? Permission)?.takeIf { it.state == Permission.State.WAITING } }
+
+    /** An unanswered ask_question / AskUserQuestion tool call at the end of an idle conversation. */
+    val pendingQuestions: PendingQuestions?
+        get() {
+            if (running || terminal || waiting != null) return null
+            for (i in list.lastIndex downTo 0) {
+                val item = list[i]
+                if (item is Message && item.role == Message.Role.USER) return null
+                if (item is ToolCall && item.questions.isNotEmpty()) return PendingQuestions(item.id, item.questions)
+            }
+            return null
+        }
 
     private var touched = 0
 
@@ -370,10 +394,12 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
         }
         data.obj("rawInput")?.let { input ->
             (input.text("CommandLine") ?: input.text("command"))?.let { call.command = it }
-            input.list("questions")?.let { questions ->
-                formatQuestions(questions)?.let { formatted ->
-                    call.command = formatted
-                    val firstQ = questions.firstNotNullOfOrNull { it.text("question")?.trim()?.ifEmpty { null } }
+            input.list("questions")?.let { raw ->
+                val parsed = parseQuestions(raw)
+                if (parsed.isNotEmpty()) {
+                    call.questions = parsed
+                    call.command = formatQuestions(parsed)
+                    val firstQ = parsed.firstOrNull { it.question.isNotEmpty() }?.question
                     if (firstQ != null && (call.title.isBlank() || GENERIC_QUESTION.matches(call.title.trim()))) call.title = firstQ
                 }
             }
@@ -417,22 +443,27 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
         Step(it.text(title).orEmpty(), status)
     }
 
-    private fun formatQuestions(questions: List<JsonElement>): String? {
-        val blocks = questions.mapNotNull { q ->
-            val obj = q as? JsonObject ?: return@mapNotNull null
-            val text = obj.text("question")?.trim().orEmpty()
-            val opts = obj.list("options").orEmpty().mapIndexedNotNull { idx, opt ->
-                val raw = (opt as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
-                if (raw != null) "${idx + 1}. $raw"
-                else (opt as? JsonObject)?.let { o ->
-                    val label = o.text("label") ?: o.text("name") ?: return@let null
-                    val desc = o.text("description")?.takeIf { it.isNotEmpty() }?.let { " — $it" }.orEmpty()
-                    "${idx + 1}. $label$desc"
-                }
+    private fun parseQuestions(questions: List<JsonElement>): List<AskedQuestion> = questions.mapNotNull { q ->
+        val obj = q as? JsonObject ?: return@mapNotNull null
+        val text = obj.text("question")?.trim().orEmpty()
+        val opts = obj.list("options").orEmpty().mapNotNull { opt ->
+            val raw = (opt as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content?.trim()
+            if (!raw.isNullOrEmpty()) AskedQuestion.Option(raw)
+            else (opt as? JsonObject)?.let { o ->
+                val label = (o.text("label") ?: o.text("name"))?.trim()?.ifEmpty { null } ?: return@let null
+                val desc = o.text("description")?.trim()?.ifEmpty { null }
+                AskedQuestion.Option(label, desc)
             }
-            (listOf(text).filter { it.isNotEmpty() } + opts).joinToString("\n").ifEmpty { null }
         }
-        return blocks.joinToString("\n\n").ifEmpty { null }
+        val multi = obj.text("is_multi_select") == "true" || obj.text("multiSelect") == "true"
+        if (text.isNotEmpty() || opts.isNotEmpty()) AskedQuestion(text, opts, multi) else null
+    }
+
+    private fun formatQuestions(parsed: List<AskedQuestion>): String = parsed.joinToString("\n\n") { q ->
+        val opts = q.options.mapIndexed { idx, opt ->
+            "${idx + 1}. ${opt.label}" + (opt.description?.let { " — $it" }.orEmpty())
+        }
+        (listOf(q.question).filter { it.isNotEmpty() } + opts).joinToString("\n")
     }
 
     private companion object {

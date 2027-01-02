@@ -109,4 +109,9 @@
     <string name="exit_code">kod wyjścia %1$d</string>
     <string name="not_connected">Brak połączenia.</string>
     <string name="not_sent">Nie wysłano: %1$s</string>
+    <string name="question_of">Pytanie %1$d z %2$d</string>
+    <string name="question_multi_hint">Wybierz jedną lub więcej opcji</string>
+    <string name="question_other_hint">Inna odpowiedź…</string>
+    <string name="question_back">Wstecz</string>
+    <string name="question_next">Dalej</string>
 </resources>

@@ -105,4 +105,9 @@
     <string name="exit_code">Exit-Code %1$d</string>
     <string name="not_connected">Nicht verbunden.</string>
     <string name="not_sent">Nicht gesendet: %1$s</string>
+    <string name="question_of">Frage %1$d von %2$d</string>
+    <string name="question_multi_hint">Eine oder mehrere auswählen</string>
+    <string name="question_other_hint">Andere Antwort…</string>
+    <string name="question_back">Zurück</string>
+    <string name="question_next">Weiter</string>
 </resources>

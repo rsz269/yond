@@ -8,7 +8,9 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.text.format.DateUtils
 import android.view.Menu
 import android.view.MenuItem
@@ -28,6 +30,7 @@ import app.yond.Chat
 import app.yond.R
 import app.yond.app
 import app.yond.core.Limit
+import app.yond.core.PendingQuestions
 import app.yond.core.Session
 import app.yond.core.Step
 import app.yond.core.clean
@@ -51,6 +54,12 @@ class ConversationActivity : Activity(), Chat.Listener {
     private lateinit var input: EditText
     private var watching: Job? = null
     private var asked: String? = null // the request whose question is shown
+    private var askCallId: String? = null
+    private var askDismissedId: String? = null
+    private var askStep = 0
+    private val askAnswers = ArrayList<AskAnswer>()
+
+    private class AskAnswer(val selected: MutableList<String> = ArrayList(), var other: String = "")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,6 +105,29 @@ class ConversationActivity : Activity(), Chat.Listener {
             chat.clearError()
             onStatus()
         }
+        findViewById<View>(R.id.ask_dismiss).setOnClickListener {
+            chat.pendingQuestions?.let { askDismissedId = it.callId }
+            showPendingQuestions()
+        }
+        findViewById<View>(R.id.ask_back).setOnClickListener {
+            if (askStep > 0) {
+                askAnswers.getOrNull(askStep)?.other = findViewById<EditText>(R.id.ask_other).text.toString()
+                askStep--
+                showPendingQuestions()
+            }
+        }
+        findViewById<View>(R.id.ask_next).setOnClickListener {
+            chat.pendingQuestions?.let(::advanceAsk)
+        }
+        findViewById<EditText>(R.id.ask_other).addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val ans = askAnswers.getOrNull(askStep) ?: return
+                ans.other = s?.toString().orEmpty()
+                findViewById<View>(R.id.ask_next).isEnabled = ans.selected.isNotEmpty() || ans.other.isNotBlank()
+            }
+        })
     }
 
     private var wasTerminal = false
@@ -274,6 +306,7 @@ class ConversationActivity : Activity(), Chat.Listener {
         showAttached()
         showUsage()
         showQuestion()
+        showPendingQuestions()
     }
 
     private fun fetching() = chat.fetched?.let { getString(R.string.fetching_percent, it) } ?: getString(R.string.fetching)
@@ -339,6 +372,83 @@ class ConversationActivity : Activity(), Chat.Listener {
             button.setOnClickListener { chat.answer(question, option) }
             options.addView(button, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+    }
+
+    private fun showPendingQuestions() {
+        val panel = findViewById<View>(R.id.ask)
+        val pending = chat.pendingQuestions
+        if (pending == null || pending.callId == askDismissedId) {
+            panel.visibility = View.GONE
+            return
+        }
+        if (askCallId != pending.callId) {
+            askCallId = pending.callId
+            askStep = 0
+            askAnswers.clear()
+            repeat(pending.questions.size) { askAnswers += AskAnswer() }
+        }
+        val total = pending.questions.size
+        askStep = askStep.coerceIn(0, total - 1)
+        val q = pending.questions[askStep]
+        val ans = askAnswers[askStep]
+
+        panel.visibility = View.VISIBLE
+        findViewById<TextView>(R.id.ask_progress).text = if (total > 1) getString(R.string.question_of, askStep + 1, total) else ""
+        findViewById<TextView>(R.id.ask_question).text = clean(q.question)
+        findViewById<View>(R.id.ask_hint).visibility = if (q.multiSelect) View.VISIBLE else View.GONE
+
+        val options = findViewById<LinearLayout>(R.id.ask_options)
+        options.removeAllViews()
+        for (option in q.options) {
+            val button = layoutInflater.inflate(R.layout.button_option, options, false) as Button
+            val selected = option.label in ans.selected
+            val prefix = if (q.multiSelect) (if (selected) "☑ " else "☐ ") else ""
+            val desc = option.description?.let { "\n" + clean(it) }.orEmpty()
+            button.text = prefix + clean(option.label) + desc
+            button.setTextColor(getColor(if (selected) R.color.accent else R.color.text))
+            button.setOnClickListener {
+                if (q.multiSelect) {
+                    if (selected) ans.selected.remove(option.label) else ans.selected.add(option.label)
+                    showPendingQuestions()
+                } else {
+                    ans.selected.clear()
+                    ans.selected.add(option.label)
+                    ans.other = ""
+                    advanceAsk(pending)
+                }
+            }
+            options.addView(button, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        findViewById<ScrollView>(R.id.ask_scroll).scrollTo(0, 0)
+        val other = findViewById<EditText>(R.id.ask_other)
+        if (other.text.toString() != ans.other) other.setText(ans.other)
+        findViewById<View>(R.id.ask_back).visibility = if (askStep > 0) View.VISIBLE else View.GONE
+        val next = findViewById<Button>(R.id.ask_next)
+        next.setText(if (askStep == total - 1) R.string.send else R.string.question_next)
+        next.isEnabled = ans.selected.isNotEmpty() || ans.other.isNotBlank()
+    }
+
+    private fun advanceAsk(pending: PendingQuestions) {
+        val q = pending.questions[askStep]
+        val ans = askAnswers[askStep]
+        val other = findViewById<EditText>(R.id.ask_other).text.toString().trim()
+        ans.other = other
+        if (!q.multiSelect && other.isNotEmpty()) ans.selected.clear()
+        if (ans.selected.isEmpty() && other.isEmpty()) return
+        if (askStep < pending.questions.lastIndex) {
+            askStep++
+            showPendingQuestions()
+            return
+        }
+        val reply = pending.questions.mapIndexed { idx, item ->
+            val a = askAnswers[idx]
+            val chosen = a.selected + listOfNotNull(a.other.trim().ifEmpty { null })
+            clean(item.question) + "\n" + chosen.joinToString("\n") { "→ " + clean(it) }
+        }.joinToString("\n\n")
+        askDismissedId = pending.callId
+        findViewById<View>(R.id.ask).visibility = View.GONE
+        following = true
+        chat.send(reply)
     }
 
     companion object {

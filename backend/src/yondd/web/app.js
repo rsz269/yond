@@ -309,6 +309,7 @@ function openConversation(id, cwd, agent, initialSession = null) {
     error: null,
     answered: null,
     askedId: null,
+    ask: { id: null, step: 0, answers: [], dismissedId: null },
     limitsTimer: null,
   };
   state.active = chat;
@@ -485,6 +486,98 @@ function renderTranscript(forceAll) {
   if (!hasAnything) empty.textContent = chat.loading ? t("loading") : t("emptyPrompt");
 
   if (state.following) scrollToBottom();
+}
+
+function renderAskPanel(chat) {
+  const panel = $("ask-panel");
+  const pending = chat.outgoing.length ? null : chat.conv.pendingQuestions;
+  if (!pending || chat.ask.dismissedId === pending.id) {
+    panel.classList.add("hidden");
+    return;
+  }
+  if (chat.ask.id !== pending.id) {
+    chat.ask = {
+      id: pending.id,
+      step: 0,
+      answers: pending.questions.map(() => ({ selected: [], other: "" })),
+      dismissedId: null,
+    };
+  }
+  const total = pending.questions.length;
+  const step = Math.min(chat.ask.step, total - 1);
+  chat.ask.step = step;
+  const q = pending.questions[step];
+  const ans = chat.ask.answers[step] || (chat.ask.answers[step] = { selected: [], other: "" });
+
+  panel.classList.remove("hidden");
+  $("ask-progress").textContent = total > 1 ? t("questionOf", { current: step + 1, total }) : "";
+  $("ask-question").textContent = clean(q.question);
+  $("ask-hint").classList.toggle("hidden", !q.multiSelect);
+
+  const opts = $("ask-options");
+  opts.textContent = "";
+  for (const opt of q.options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isSelected = ans.selected.includes(opt.label);
+    btn.className = "ask-opt" + (isSelected ? " selected" : "");
+    const label = document.createElement("span");
+    label.textContent = clean(opt.label);
+    btn.append(label);
+    if (opt.description) {
+      const desc = document.createElement("span");
+      desc.className = "ask-opt-desc";
+      desc.textContent = clean(opt.description);
+      btn.append(desc);
+    }
+    btn.addEventListener("click", () => {
+      if (q.multiSelect) {
+        if (isSelected) ans.selected = ans.selected.filter((x) => x !== opt.label);
+        else ans.selected = [...ans.selected, opt.label];
+        renderAskPanel(chat);
+      } else {
+        ans.selected = [opt.label];
+        ans.other = "";
+        advanceAsk(chat, pending);
+      }
+    });
+    opts.append(btn);
+  }
+
+  const otherInput = $("ask-other");
+  if (otherInput.value !== ans.other) otherInput.value = ans.other;
+  $("ask-back-btn").classList.toggle("hidden", step === 0);
+  const nextBtn = $("ask-next-btn");
+  const isLast = step === total - 1;
+  nextBtn.textContent = isLast ? t("send") : t("questionNext");
+  const hasAnswer = ans.selected.length > 0 || ans.other.trim().length > 0;
+  nextBtn.disabled = !hasAnswer;
+  if (state.following) scrollToBottom();
+}
+
+function advanceAsk(chat, pending) {
+  const step = chat.ask.step;
+  const q = pending.questions[step];
+  const ans = chat.ask.answers[step];
+  const other = $("ask-other").value.trim();
+  ans.other = other;
+  if (!q.multiSelect && other) ans.selected = [];
+  if (!ans.selected.length && !other) return;
+  if (step < pending.questions.length - 1) {
+    chat.ask.step = step + 1;
+    renderAskPanel(chat);
+    return;
+  }
+  const reply = pending.questions
+    .map((item, idx) => {
+      const a = chat.ask.answers[idx];
+      const chosen = [...a.selected, ...(a.other.trim() ? [a.other.trim()] : [])];
+      return `${clean(item.question)}\n${chosen.map((c) => `→ ${clean(c)}`).join("\n")}`;
+    })
+    .join("\n\n");
+  chat.ask.dismissedId = pending.id;
+  $("ask-panel").classList.add("hidden");
+  sendText(chat, reply);
 }
 
 function renderOutgoing(chat) {
@@ -785,6 +878,7 @@ function renderChatStatus() {
   $("working-indicator").classList.toggle("hidden", !(conv.running && !question));
   renderUsage(chat);
   renderQuestion(chat, question);
+  renderAskPanel(chat);
   renderAttached(chat);
   if ($("settings-dialog").open) renderSettingsDialog();
 }
@@ -854,6 +948,98 @@ function renderQuestion(chat, question) {
     opts.append(btn);
   }
   if (state.following) scrollToBottom();
+}
+
+function renderAskPanel(chat) {
+  const panel = $("ask-panel");
+  const pending = chat.outgoing.length ? null : chat.conv.pendingQuestions;
+  if (!pending || chat.ask.dismissedId === pending.id) {
+    panel.classList.add("hidden");
+    return;
+  }
+  if (chat.ask.id !== pending.id) {
+    chat.ask = {
+      id: pending.id,
+      step: 0,
+      answers: pending.questions.map(() => ({ selected: [], other: "" })),
+      dismissedId: null,
+    };
+  }
+  const total = pending.questions.length;
+  const step = Math.min(chat.ask.step, total - 1);
+  chat.ask.step = step;
+  const q = pending.questions[step];
+  const ans = chat.ask.answers[step] || (chat.ask.answers[step] = { selected: [], other: "" });
+
+  panel.classList.remove("hidden");
+  $("ask-progress").textContent = total > 1 ? t("questionOf", { current: step + 1, total }) : "";
+  $("ask-question").textContent = clean(q.question);
+  $("ask-hint").classList.toggle("hidden", !q.multiSelect);
+
+  const opts = $("ask-options");
+  opts.textContent = "";
+  for (const opt of q.options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isSelected = ans.selected.includes(opt.label);
+    btn.className = "ask-opt" + (isSelected ? " selected" : "");
+    const label = document.createElement("span");
+    label.textContent = clean(opt.label);
+    btn.append(label);
+    if (opt.description) {
+      const desc = document.createElement("span");
+      desc.className = "ask-opt-desc";
+      desc.textContent = clean(opt.description);
+      btn.append(desc);
+    }
+    btn.addEventListener("click", () => {
+      if (q.multiSelect) {
+        if (isSelected) ans.selected = ans.selected.filter((x) => x !== opt.label);
+        else ans.selected = [...ans.selected, opt.label];
+        renderAskPanel(chat);
+      } else {
+        ans.selected = [opt.label];
+        ans.other = "";
+        advanceAsk(chat, pending);
+      }
+    });
+    opts.append(btn);
+  }
+
+  const otherInput = $("ask-other");
+  if (otherInput.value !== ans.other) otherInput.value = ans.other;
+  $("ask-back-btn").classList.toggle("hidden", step === 0);
+  const nextBtn = $("ask-next-btn");
+  const isLast = step === total - 1;
+  nextBtn.textContent = isLast ? t("send") : t("questionNext");
+  const hasAnswer = ans.selected.length > 0 || ans.other.trim().length > 0;
+  nextBtn.disabled = !hasAnswer;
+  if (state.following) scrollToBottom();
+}
+
+function advanceAsk(chat, pending) {
+  const step = chat.ask.step;
+  const q = pending.questions[step];
+  const ans = chat.ask.answers[step];
+  const other = $("ask-other").value.trim();
+  ans.other = other;
+  if (!q.multiSelect && other) ans.selected = [];
+  if (!ans.selected.length && !other) return;
+  if (step < pending.questions.length - 1) {
+    chat.ask.step = step + 1;
+    renderAskPanel(chat);
+    return;
+  }
+  const reply = pending.questions
+    .map((item, idx) => {
+      const a = chat.ask.answers[idx];
+      const chosen = [...a.selected, ...(a.other.trim() ? [a.other.trim()] : [])];
+      return `${clean(item.question)}\n${chosen.map((c) => `→ ${clean(c)}`).join("\n")}`;
+    })
+    .join("\n\n");
+  chat.ask.dismissedId = pending.id;
+  $("ask-panel").classList.add("hidden");
+  sendText(chat, reply);
 }
 
 async function answerPermission(chat, question, option) {
@@ -957,11 +1143,17 @@ async function sendMessage() {
   const input = $("message-input");
   const text = input.value;
   if (!text.trim() && !chat.attached.length) return;
-
   const attached = chat.attached;
   chat.attached = [];
-  chat.error = null;
   setInput(chat, "");
+  await sendText(chat, text, attached);
+}
+
+async function sendText(chat, text, attached = []) {
+  if (!chat || chat.conv.terminal) return;
+  if (!text.trim() && !attached.length) return;
+
+  chat.error = null;
   state.following = true;
 
   const outgoing = { id: genId(), text: text.replace(/^\n+|\n+$/g, ""), attached, abort: new AbortController() };
@@ -984,6 +1176,7 @@ async function sendMessage() {
     }
   } catch (err) {
     if (outgoing.abort.signal.aborted) return; // it has arrived
+    const input = $("message-input");
     const unsent = [outgoing.text, state.active === chat ? input.value : draftOf(chat)].filter((s) => s.trim()).join("\n\n");
     if (state.active !== chat) saveDraft(chat, unsent);
     if (state.active === chat) {
@@ -1272,6 +1465,39 @@ function wireEvents() {
   });
 
   $("send-btn").addEventListener("click", sendMessage);
+  $("ask-dismiss-btn").addEventListener("click", () => {
+    if (!state.active) return;
+    const pending = state.active.conv.pendingQuestions;
+    if (pending) state.active.ask.dismissedId = pending.id;
+    renderAskPanel(state.active);
+  });
+  $("ask-back-btn").addEventListener("click", () => {
+    const chat = state.active;
+    if (!chat || chat.ask.step <= 0) return;
+    chat.ask.answers[chat.ask.step].other = $("ask-other").value;
+    chat.ask.step -= 1;
+    renderAskPanel(chat);
+  });
+  $("ask-next-btn").addEventListener("click", () => {
+    const chat = state.active;
+    const pending = chat?.conv.pendingQuestions;
+    if (chat && pending) advanceAsk(chat, pending);
+  });
+  $("ask-other").addEventListener("input", () => {
+    const chat = state.active;
+    if (!chat || !chat.ask.answers[chat.ask.step]) return;
+    chat.ask.answers[chat.ask.step].other = $("ask-other").value;
+    const ans = chat.ask.answers[chat.ask.step];
+    $("ask-next-btn").disabled = !ans.selected.length && !ans.other.trim().length;
+  });
+  $("ask-other").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) {
+      ev.preventDefault();
+      const chat = state.active;
+      const pending = chat?.conv.pendingQuestions;
+      if (chat && pending) advanceAsk(chat, pending);
+    }
+  });
   $("stop-btn").addEventListener("click", async () => {
     if (!state.active?.id) return;
     try {

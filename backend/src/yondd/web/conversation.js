@@ -16,29 +16,40 @@ function pictureOf(content) {
   return null;
 }
 
-function formatQuestions(questions) {
-  if (!Array.isArray(questions) || !questions.length) return null;
-  const blocks = [];
+function parseQuestions(questions) {
+  if (!Array.isArray(questions) || !questions.length) return [];
+  const parsed = [];
   for (const q of questions) {
     if (!q || typeof q !== "object") continue;
-    const text = typeof q.question === "string" ? q.question.trim() : "";
-    const opts = Array.isArray(q.options)
+    const question = typeof q.question === "string" ? q.question.trim() : "";
+    const options = Array.isArray(q.options)
       ? q.options
-          .map((opt, idx) => {
-            if (typeof opt === "string") return `${idx + 1}. ${opt}`;
+          .map((opt) => {
+            if (typeof opt === "string") return opt.trim() ? { label: opt.trim(), description: null } : null;
             if (opt && typeof opt === "object") {
-              const label = typeof opt.label === "string" ? opt.label : typeof opt.name === "string" ? opt.name : "";
-              const desc = typeof opt.description === "string" && opt.description ? ` — ${opt.description}` : "";
-              return label ? `${idx + 1}. ${label}${desc}` : null;
+              const label = (typeof opt.label === "string" ? opt.label : typeof opt.name === "string" ? opt.name : "").trim();
+              const description = typeof opt.description === "string" && opt.description.trim() ? opt.description.trim() : null;
+              return label ? { label, description } : null;
             }
             return null;
           })
           .filter(Boolean)
       : [];
-    const lines = [text, ...opts].filter(Boolean);
-    if (lines.length) blocks.push(lines.join("\n"));
+    if (question || options.length) {
+      parsed.push({ question, options, multiSelect: Boolean(q.is_multi_select || q.multiSelect) });
+    }
   }
-  return blocks.length ? blocks.join("\n\n") : null;
+  return parsed;
+}
+
+function formatQuestions(parsed) {
+  if (!parsed.length) return null;
+  return parsed
+    .map((q) => {
+      const opts = q.options.map((opt, idx) => `${idx + 1}. ${opt.label}${opt.description ? ` — ${opt.description}` : ""}`);
+      return [q.question, ...opts].filter(Boolean).join("\n");
+    })
+    .join("\n\n");
 }
 
 function parseSteps(entries, titleKey) {
@@ -84,6 +95,17 @@ export class Conversation {
   get waiting() {
     for (const item of this.items) {
       if (item.type === "permission" && item.state === "waiting") return item;
+    }
+    return null;
+  }
+
+  /** Unanswered ask_question / AskUserQuestion tool call at the end of an idle conversation. */
+  get pendingQuestions() {
+    if (this.running || this.terminal || this.waiting) return null;
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i];
+      if (item.type === "message" && item.role === "user") return null;
+      if (item.type === "call" && item.questions?.length) return { id: item.id, questions: item.questions };
     }
     return null;
   }
@@ -373,6 +395,7 @@ export class Conversation {
       shown: [],
       pictures: [],
       paths: [],
+      questions: [],
     };
   }
 
@@ -407,10 +430,11 @@ export class Conversation {
     if (rawIn && typeof rawIn === "object") {
       const cmd = rawIn.CommandLine ?? rawIn.command;
       if (typeof cmd === "string") call.command = cmd;
-      const asked = formatQuestions(rawIn.questions);
-      if (asked) {
-        call.command = asked;
-        const firstQ = rawIn.questions.find((q) => typeof q?.question === "string" && q.question.trim())?.question?.trim();
+      const parsedQuestions = parseQuestions(rawIn.questions);
+      if (parsedQuestions.length) {
+        call.questions = parsedQuestions;
+        call.command = formatQuestions(parsedQuestions);
+        const firstQ = parsedQuestions.find((q) => q.question)?.question;
         if (firstQ && (!call.title || /^(Run )?(ask_question|AskUserQuestion)$/i.test(call.title.trim()))) {
           call.title = firstQ;
         }

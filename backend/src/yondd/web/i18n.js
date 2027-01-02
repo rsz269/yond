@@ -118,6 +118,11 @@ export const MESSAGES = {
     couldNotRefresh: "Could not refresh",
     conversationDeleted: "Conversation deleted",
     close: "Close",
+    questionOf: "Question {current} of {total}",
+    questionMultiHint: "Select one or more",
+    questionOtherPlaceholder: "Other answer…",
+    questionBack: "Back",
+    questionNext: "Next",
   },
 
   pl: {
@@ -230,6 +235,11 @@ export const MESSAGES = {
     couldNotRefresh: "Nie udało się odświeżyć",
     conversationDeleted: "Usunięto rozmowę",
     close: "Zamknij",
+    questionOf: "Pytanie {current} z {total}",
+    questionMultiHint: "Wybierz jedną lub więcej opcji",
+    questionOtherPlaceholder: "Inna odpowiedź…",
+    questionBack: "Wstecz",
+    questionNext: "Dalej",
   },
 
   de: {
@@ -338,6 +348,11 @@ export const MESSAGES = {
     couldNotRefresh: "Konnte nicht aktualisiert werden",
     conversationDeleted: "Unterhaltung gelöscht",
     close: "Schließen",
+    questionOf: "Frage {current} von {total}",
+    questionMultiHint: "Eine oder mehrere auswählen",
+    questionOtherPlaceholder: "Andere Antwort…",
+    questionBack: "Zurück",
+    questionNext: "Weiter",
   },
 
   fr: {
@@ -446,6 +461,11 @@ export const MESSAGES = {
     couldNotRefresh: "Impossible d’actualiser",
     conversationDeleted: "Conversation supprimée",
     close: "Fermer",
+    questionOf: "Question {current} sur {total}",
+    questionMultiHint: "Sélectionnez une ou plusieurs options",
+    questionOtherPlaceholder: "Autre réponse…",
+    questionBack: "Retour",
+    questionNext: "Suivant",
   },
 
   es: {
@@ -554,6 +574,11 @@ export const MESSAGES = {
     couldNotRefresh: "No se pudo actualizar",
     conversationDeleted: "Conversación eliminada",
     close: "Cerrar",
+    questionOf: "Pregunta {current} de {total}",
+    questionMultiHint: "Selecciona una o más opciones",
+    questionOtherPlaceholder: "Otra respuesta…",
+    questionBack: "Atrás",
+    questionNext: "Siguiente",
   },
 };
 
