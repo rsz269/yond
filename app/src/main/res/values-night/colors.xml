@@ -6,6 +6,8 @@
     <color name="accent">#74A8E3</color>
     <color name="user_message">#2E2E2E</color>
     <color name="panel">#232323</color>
+    <color name="bar">#242424</color>
+    <color name="bar_border">#333333</color>
     <color name="track">#383A3B</color>
     <color name="code_text">#74A8E3</color>
     <color name="added">#7FD48F</color>
