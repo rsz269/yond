@@ -36,6 +36,7 @@ CONFIG_KEYS = ("models", "modes", "configOptions")
 USAGE_AGE = 30.0  # seconds for which an answer about the quota will do
 TERMINALS_CHECK = 2.0  # seconds; only while a client is connected
 ACCEPT_ALL = "_yond/accept_all"  # a setting of our own: we answer the agent's permission requests ourselves
+COALESCE = "_yond/coalesce"  # per-session UI setting: group consecutive tool calls into a summary row
 ORDER = ("model", "thought_level", "effort", "mode")  # which levels there are depends on the model
 SIGNED_OUT = -32000  # ACP's "authentication required"
 IDLE = 300.0  # seconds after which an agent that runs on demand stops
@@ -309,6 +310,7 @@ class Hub:
                 **({"agent": agent} if (agent := self.name(session["agent"])) else {}),
                 **({"model": model} if model else {}),
                 **({"thinking": thinking} if thinking else {}),
+                **({"coalesce": False} if not self._coalesces(session) else {}),
                 **({"folder": self.sandbox.name(session["cwd"])} if self.sandbox and self._allows(session["cwd"]) else {}),
             },
         }
@@ -554,17 +556,29 @@ class Hub:
                 if exc.code != rpc.IN_USE:
                     raise
         session = self._require(id)
-        ours = {
-            "id": ACCEPT_ALL,
-            "name": "Accept all tool calls",
-            "type": "select",
-            "currentValue": "on" if self._accepts_all(session) else "off",
-            "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
-        }
-        return {"configOptions": [*(json.loads(session["config"]).get("configOptions") or []), ours]}
+        ours = [
+            {
+                "id": ACCEPT_ALL,
+                "name": "Accept all tool calls",
+                "type": "select",
+                "currentValue": "on" if self._accepts_all(session) else "off",
+                "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
+            },
+            {
+                "id": COALESCE,
+                "name": "Group consecutive tool calls",
+                "type": "select",
+                "currentValue": "on" if self._coalesces(session) else "off",
+                "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
+            },
+        ]
+        return {"configOptions": [*(json.loads(session["config"]).get("configOptions") or []), *ours]}
 
     def _accepts_all(self, session) -> bool:
         return json.loads(session["settings"]).get(ACCEPT_ALL) == "on"
+
+    def _coalesces(self, session) -> bool:
+        return json.loads(session["settings"]).get(COALESCE, "on") != "off"
 
     def _set_accept_all(self, id: str, value: str) -> None:
         if value not in ("on", "off"):
@@ -575,10 +589,19 @@ class Hub:
                 if owner == id and not future.done() and "_ours" not in self._questions[future] and (outcome := _acceptance(options)):
                     future.set_result(outcome)
 
+    def _set_coalesce(self, id: str, value: str) -> None:
+        if value not in ("on", "off"):
+            raise RpcError(rpc.INVALID_PARAMS, f"Not one of the choices: {value}")
+        self.store.update_session(id, settings=json.loads(self._require(id)["settings"]) | {COALESCE: value})
+        self._changed(id)
+
     async def set_option(self, id: str, option: str, value: str) -> dict:
         """Changes a setting, for as long as the session exists."""
         if option == ACCEPT_ALL:
             self._set_accept_all(id, value)
+            return await self.options(id)
+        if option == COALESCE:
+            self._set_coalesce(id, value)
             return await self.options(id)
         await self._load(id)
         async with self._locks[id]:

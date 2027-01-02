@@ -286,6 +286,9 @@ class Chat internal constructor(
     /** Shows all of a tool call, or less of it again. */
     fun toggle(row: Row.Call) { transcript.toggle(row.item)?.let { listener?.onRows(it) } }
 
+    /** Expands or collapses a coalesced group of tool calls. */
+    fun toggle(row: Row.CallGroup) { transcript.toggleGroup(row.firstItem)?.let { listener?.onRows(it) } }
+
     internal fun showThoughts(show: Boolean) { transcript.showThoughts(show)?.let { listener?.onRows(it) } }
 
     fun clearError() { error = null }

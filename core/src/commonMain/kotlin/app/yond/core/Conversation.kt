@@ -133,6 +133,10 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
     var terminal = false
         private set
 
+    /** Whether consecutive tool calls are grouped into a summary row. */
+    var coalesce = true
+        private set
+
     /** The folder the agent works in. */
     var cwd: String? = cwd
         private set
@@ -215,6 +219,8 @@ class Conversation(cwd: String? = null, private val partial: Boolean = false) {
                 model = update.session.model
                 thinking = update.session.thinking
                 terminal = update.session.terminal
+                if (coalesce != update.session.coalesce) touch(0)
+                coalesce = update.session.coalesce
                 if (cwd != update.session.cwd) touch(0)
                 cwd = update.session.cwd
                 if (update.session.running) running = true

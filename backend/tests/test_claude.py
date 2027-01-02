@@ -109,7 +109,7 @@ async def test_its_terminals(daemon):
         assert texts(daemon, "c9") == ["one"]  # without opening it: that would write to it
         assert (await phone.raw("session/prompt", sessionId="c9", prompt=[{"type": "text", "text": "x"}]))["error"]["code"] == -32012
         options = (await phone.call("_yond/session/options", sessionId="c9"))["configOptions"]
-        assert [each["id"] for each in options] == ["_yond/accept_all"]
+        assert [each["id"] for each in options] == ["_yond/accept_all", "_yond/coalesce"]
 
         claude.open.clear()
         await phone.prompt("c9", "two")

@@ -110,4 +110,26 @@
     <string name="question_other_hint">Autre réponse…</string>
     <string name="question_back">Retour</string>
     <string name="question_next">Suivant</string>
+    <string name="setting_coalesce">Regrouper les appels d’outils consécutifs</string>
+    <string name="list_and">et</string>
+    <plurals name="group_edits">
+        <item quantity="one">%1$d modification de fichier</item>
+        <item quantity="other">%1$d modifications de fichiers</item>
+    </plurals>
+    <plurals name="group_reads">
+        <item quantity="one">%1$d lecture de fichier</item>
+        <item quantity="other">%1$d lectures de fichiers</item>
+    </plurals>
+    <plurals name="group_searches">
+        <item quantity="one">%1$d recherche</item>
+        <item quantity="other">%1$d recherches</item>
+    </plurals>
+    <plurals name="group_executions">
+        <item quantity="one">%1$d exécution d’outil</item>
+        <item quantity="other">%1$d exécutions d’outils</item>
+    </plurals>
+    <plurals name="group_others">
+        <item quantity="one">%1$d appel d’outil</item>
+        <item quantity="other">%1$d appels d’outils</item>
+    </plurals>
 </resources>

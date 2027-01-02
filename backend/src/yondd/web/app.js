@@ -11,6 +11,7 @@ const MAX_SENT_PX = 2400;
 const THOUGHTS = "yond-thoughts"; // whether to show what the agents think; for this browser, not for a conversation
 const RESEND_MS = 2000;
 const ACCEPT_ALL_ID = "_yond/accept_all";
+const COALESCE_ID = "_yond/coalesce";
 const ACCEPT_MODES = new Set(["accept-edits", "acceptEdits"]);
 
 const $ = (id) => document.getElementById(id);
@@ -310,6 +311,7 @@ function openConversation(id, cwd, agent, initialSession = null) {
     answered: null,
     askedId: null,
     ask: { id: null, step: 0, answers: [], dismissedId: null },
+    entries: [],
     limitsTimer: null,
   };
   state.active = chat;
@@ -369,6 +371,7 @@ function startFollowing(chat) {
         if (state.active !== chat) return;
         if (data.reset) {
           chat.conv.reset();
+          chat.entries = [];
           $("transcript-items").textContent = "";
         }
         if (data.session) chat.conv.applySession(data.session);
@@ -463,19 +466,76 @@ async function fetchUsage(chat) {
 
 // --- Transcript Rendering (Incremental) ---
 
+function isHiddenItem(item, showThoughts) {
+  if (item.type === "message" && item.role === "thought" && !showThoughts) return true;
+  if (item.type === "permission" && item.state === "waiting") return true;
+  return false;
+}
+
+function buildDisplayEntries(items, fromIndex, coalesce, showThoughts) {
+  const out = [];
+  let i = fromIndex;
+  while (i < items.length) {
+    const item = items[i];
+    if (coalesce && item.type === "call") {
+      const calls = [item];
+      let lastCall = i;
+      let j = i + 1;
+      while (j < items.length) {
+        if (items[j].type === "call") {
+          calls.push(items[j]);
+          lastCall = j;
+          j++;
+        } else if (isHiddenItem(items[j], showThoughts)) {
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (calls.length >= 2) {
+        out.push({ type: "group", start: i, end: lastCall, calls });
+        i = lastCall + 1;
+        continue;
+      }
+    }
+    out.push({ type: "item", start: i, end: i, item });
+    i++;
+  }
+  return out;
+}
+
 function renderTranscript(forceAll) {
   const chat = state.active;
   if (!chat) return;
   const conv = chat.conv;
   const container = $("transcript-items");
+  const showThoughts = Boolean(localStorage.getItem(THOUGHTS));
   const from = forceAll ? 0 : conv.takeChanged();
   if (forceAll) conv.takeChanged();
 
-  if (from < container.children.length) {
-    while (container.children.length > from) container.lastChild.remove();
+  let eFrom = 0;
+  if (!forceAll && from > 0) {
+    eFrom = chat.entries.findIndex((e) => e.end >= from);
+    if (eFrom < 0) eFrom = chat.entries.length;
+    if (conv.coalesce && eFrom > 0) {
+      let back = eFrom - 1;
+      while (back > 0 && chat.entries[back].type === "item" && isHiddenItem(chat.entries[back].item, showThoughts)) back--;
+      const prev = chat.entries[back];
+      if (prev && (prev.type === "group" || (prev.type === "item" && prev.item.type === "call"))) {
+        eFrom = back;
+      }
+    }
   }
-  for (let i = from; i < conv.items.length; i++) {
-    container.append(buildItemNode(chat, i, conv.items[i]));
+  const itemFrom = eFrom < chat.entries.length ? chat.entries[eFrom].start : chat.entries.length ? chat.entries[chat.entries.length - 1].end + 1 : 0;
+
+  chat.entries.length = eFrom;
+  while (container.children.length > eFrom) container.lastChild.remove();
+
+  const added = buildDisplayEntries(conv.items, itemFrom, conv.coalesce, showThoughts);
+  for (const entry of added) {
+    const idx = chat.entries.length;
+    chat.entries.push(entry);
+    container.append(buildEntryNode(chat, idx, entry));
   }
 
   renderOutgoing(chat);
@@ -615,6 +675,98 @@ function renderOutgoing(chat) {
   }
 }
 
+function replaceEntry(chat, entryIndex, entry) {
+  const container = $("transcript-items");
+  if (container.children[entryIndex]) {
+    container.replaceChild(buildEntryNode(chat, entryIndex, entry), container.children[entryIndex]);
+  }
+}
+
+function buildCallBox(chat, item, onToggle) {
+  const conv = chat.conv;
+  const desc = conv.describeCall(item);
+  const box = document.createElement("div");
+  box.className = "call-box";
+  const head = document.createElement("button");
+  head.type = "button";
+  head.className = `call-head ${desc.state}` + (desc.hasDetails ? " clickable" : "");
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "call-title";
+  const prefix = desc.hasDetails ? (desc.expanded ? "▾ " : "▸ ") : "";
+  titleSpan.textContent = prefix + desc.title.slice(0, 300).replace(/\s*\n\s*/g, " ");
+  head.append(titleSpan);
+  if (desc.result) {
+    const resSpan = document.createElement("span");
+    resSpan.className = "call-result";
+    resSpan.textContent = desc.result;
+    head.append(resSpan);
+  }
+  if (desc.hasDetails) {
+    head.addEventListener("click", () => {
+      if (!conv.expanded.delete(item.id)) conv.expanded.add(item.id);
+      onToggle();
+    });
+  }
+  box.append(head);
+
+  if (desc.expanded && desc.lines.length) {
+    const pre = document.createElement("pre");
+    pre.className = "call-lines";
+    appendColoredLines(pre, desc.lines);
+    box.append(pre);
+    if (desc.hidden > 0) {
+      const more = document.createElement("div");
+      more.className = "call-more";
+      more.textContent = tPlural("moreLines", desc.hidden);
+      box.append(more);
+    }
+  }
+  return box;
+}
+
+function buildEntryNode(chat, entryIndex, entry) {
+  if (entry.type === "item") return buildItemNode(chat, entryIndex, entry.item);
+  const conv = chat.conv;
+  const desc = conv.describeGroup(entry.calls);
+  const slot = document.createElement("div");
+  slot.className = "item-slot";
+
+  const group = document.createElement("div");
+  group.className = "call-group";
+  const head = document.createElement("button");
+  head.type = "button";
+  head.className = `call-head ${desc.state} clickable`;
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "call-title";
+  titleSpan.textContent = (desc.expanded ? "▾ " : "▸ ") + desc.title;
+  head.append(titleSpan);
+  if (desc.result) {
+    const resSpan = document.createElement("span");
+    resSpan.className = "call-result";
+    resSpan.textContent = desc.result;
+    head.append(resSpan);
+  }
+  head.addEventListener("click", () => {
+    if (!conv.expandedGroups.delete(desc.key)) conv.expandedGroups.add(desc.key);
+    replaceEntry(chat, entryIndex, entry);
+  });
+  group.append(head);
+
+  if (desc.expanded) {
+    const children = document.createElement("div");
+    children.className = "call-group-children";
+    for (const call of entry.calls) {
+      children.append(buildCallBox(chat, call, () => replaceEntry(chat, entryIndex, entry)));
+    }
+    group.append(children);
+  }
+  slot.append(group);
+
+  const pics = entry.calls.flatMap((c) => (c.status === "done" ? c.pictures : []));
+  if (pics.length) slot.append(buildPicturesRow(chat.id, pics, false));
+  return slot;
+}
+
 /** An item that shows nothing still has a node, so that they can be counted. */
 function buildItemNode(chat, index, item) {
   const slot = fillItemNode(chat, index, item);
@@ -659,45 +811,7 @@ function fillItemNode(chat, index, item) {
   }
 
   if (item.type === "call") {
-    const desc = conv.describeCall(item);
-    const box = document.createElement("div");
-    box.className = "call-box";
-    const head = document.createElement("button");
-    head.type = "button";
-    head.className = `call-head ${desc.state}` + (desc.hasDetails ? " clickable" : "");
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "call-title";
-    const prefix = desc.hasDetails ? (desc.expanded ? "▾ " : "▸ ") : "";
-    titleSpan.textContent = prefix + desc.title.slice(0, 300).replace(/\s*\n\s*/g, " ");
-    head.append(titleSpan);
-    if (desc.result) {
-      const resSpan = document.createElement("span");
-      resSpan.className = "call-result";
-      resSpan.textContent = desc.result;
-      head.append(resSpan);
-    }
-    if (desc.hasDetails) {
-      head.addEventListener("click", () => {
-        if (!conv.expanded.delete(item.id)) conv.expanded.add(item.id);
-        const container = $("transcript-items");
-        if (container.children[index]) container.replaceChild(buildItemNode(chat, index, item), container.children[index]);
-      });
-    }
-    box.append(head);
-
-    if (desc.expanded && desc.lines.length) {
-      const pre = document.createElement("pre");
-      pre.className = "call-lines";
-      appendColoredLines(pre, desc.lines);
-      box.append(pre);
-      if (desc.hidden > 0) {
-        const more = document.createElement("div");
-        more.className = "call-more";
-        more.textContent = tPlural("moreLines", desc.hidden);
-        box.append(more);
-      }
-    }
-    slot.append(box);
+    slot.append(buildCallBox(chat, item, () => replaceEntry(chat, index, chat.entries[index])));
     if (item.status === "done" && item.pictures.length) {
       slot.append(buildPicturesRow(chat.id, item.pictures, false));
     }
@@ -1238,6 +1352,12 @@ function renderSettingsDialog() {
   allBox.checked = allOn;
   allBox.disabled = !enabled;
 
+  const coalesceOpt = opts.find((o) => o.id === COALESCE_ID);
+  $("setting-coalesce-row").classList.toggle("hidden", !coalesceOpt);
+  const coalesceBox = $("setting-coalesce");
+  coalesceBox.checked = coalesceOpt ? coalesceOpt.currentValue !== "off" : chat.conv.coalesce;
+  coalesceBox.disabled = !enabled;
+
   const note = $("setting-note");
   note.classList.toggle("hidden", !acceptChoice && !acceptAll);
   note.classList.toggle("warn", allOn);
@@ -1495,6 +1615,7 @@ function wireEvents() {
     renderTranscript(true);
   });
   $("setting-accept-all").addEventListener("change", (ev) => chooseOption(ACCEPT_ALL_ID, ev.target.checked ? "on" : "off"));
+  $("setting-coalesce").addEventListener("change", (ev) => chooseOption(COALESCE_ID, ev.target.checked ? "on" : "off"));
   $("setting-language").addEventListener("change", (ev) => {
     setLanguage(ev.target.value);
     applyI18n();

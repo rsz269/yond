@@ -258,11 +258,25 @@ async def test_sse_streaming_permissions_options_and_cancel(daemon):
         assert status == 201
         session_id = json.loads(body)["session"]["sessionId"]
 
-        # Options & _yond/accept_all toggle
+        # Options & _yond/accept_all + _yond/coalesce toggles
         status, _, body = await http_request(port, "GET", f"/api/sessions/{session_id}/options")
         assert status == 200
         opts = json.loads(body)["configOptions"]
         assert any(o["id"] == "_yond/accept_all" and o["currentValue"] == "off" for o in opts)
+        assert any(o["id"] == "_yond/coalesce" and o["currentValue"] == "on" for o in opts)
+
+        status, _, body = await http_request(
+            port, "POST", f"/api/sessions/{session_id}/options", body={"configId": "_yond/coalesce", "value": "off"}
+        )
+        assert status == 200
+        assert any(o["id"] == "_yond/coalesce" and o["currentValue"] == "off" for o in json.loads(body)["configOptions"])
+        assert daemon.hub.summary(session_id)["_meta"].get("coalesce") is False
+
+        status, _, body = await http_request(
+            port, "POST", f"/api/sessions/{session_id}/options", body={"configId": "_yond/coalesce", "value": "on"}
+        )
+        assert status == 200
+        assert "coalesce" not in daemon.hub.summary(session_id)["_meta"]
 
         status, _, body = await http_request(
             port, "POST", f"/api/sessions/{session_id}/options", body={"configId": "_yond/accept_all", "value": "on"}

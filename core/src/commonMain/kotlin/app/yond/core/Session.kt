@@ -24,6 +24,7 @@ data class Session(
     val agent: String? = null, // its name
     val updating: Boolean = false, // whether the daemon is reading what has been said elsewhere
     val pendingMessages: List<String>? = null, // message ids of open turns, when known
+    val coalesce: Boolean = true, // whether consecutive tool calls are grouped into a summary row
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("sessionId", id)
@@ -41,6 +42,7 @@ data class Session(
             if (agent != null) put("agent", agent)
             if (updating) put("updating", true)
             if (pendingMessages != null) putJsonArray("pendingMessages") { pendingMessages.forEach { add(JsonPrimitive(it)) } }
+            if (!coalesce) put("coalesce", false)
         }
     }
 
@@ -63,6 +65,7 @@ data class Session(
                 agent = meta.text("agent"),
                 updating = meta.text("updating") == "true",
                 pendingMessages = meta.list("pendingMessages")?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content },
+                coalesce = meta.text("coalesce") != "false",
             )
         }
     }

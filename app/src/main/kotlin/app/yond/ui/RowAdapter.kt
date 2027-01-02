@@ -27,7 +27,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
     override fun getItemCount() = chat.rows.size
 
     override fun getItemViewType(position: Int) = when (val row = chat.rows[position]) {
-        is Row.Call -> R.layout.row_call
+        is Row.Call, is Row.CallGroup -> R.layout.row_call
         is Row.User -> R.layout.row_user
         is Row.Pictures -> R.layout.row_pictures
         is Row.Note -> R.layout.row_text
@@ -46,7 +46,13 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
         val views = if (holder is Holder) listOfNotNull(view, holder.text, holder.lines).distinct() else listOf((holder as TableHolder).table)
         for (view in views) {
             view.setOnLongClickListener { row()?.let { copy(view, it) } != null }
-            if (viewType == R.layout.row_call) view.setOnClickListener { (row() as? Row.Call)?.let(chat::toggle) }
+            if (viewType == R.layout.row_call) view.setOnClickListener {
+                when (val r = row()) {
+                    is Row.Call -> chat.toggle(r)
+                    is Row.CallGroup -> chat.toggle(r)
+                    else -> Unit
+                }
+            }
         }
         return holder
     }
@@ -65,6 +71,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
             is Row.User -> row.text
             is Row.Note -> row.text
             is Row.Call -> (listOf("${row.title} ${row.result}".trimEnd()) + row.lines.map { it.text }).joinToString("\n")
+            is Row.CallGroup -> "${row.title} ${row.result}".trimEnd()
             is Row.Said -> plain(row.block)
             is Row.Pictures -> return
         }
@@ -129,6 +136,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
                     place(0, 12)
                 }
                 is Row.Call -> bind(row)
+                is Row.CallGroup -> bind(row)
                 is Row.Said -> bind(row, before)
                 is Row.Pictures -> Unit // they have another holder
             }
@@ -146,6 +154,18 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
             lines.text = styled(context, row.lines)
             more!!.visibility = if (row.hidden > 0) View.VISIBLE else View.GONE
             if (row.hidden > 0) more.text = context.resources.getQuantityString(R.plurals.more_lines, row.hidden, row.hidden)
+            itemView.place(if (row.nested) 16 else 0, if (row.nested) 6 else 12)
+        }
+
+        private fun bind(row: Row.CallGroup) {
+            text.text = (if (row.expanded) "▾ " else "▸ ") + row.title
+            text.ellipsize = TextUtils.TruncateAt.END
+            result!!.text = row.result
+            result.visibility = if (row.result.isEmpty()) View.GONE else View.VISIBLE
+            text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.removed else if (row.state == Row.Call.State.GOING) R.color.warning else R.color.accent))
+            lines!!.visibility = View.GONE
+            more!!.visibility = View.GONE
+            itemView.place(0, 12)
         }
 
         private fun bind(row: Row.Said, before: Row?) {

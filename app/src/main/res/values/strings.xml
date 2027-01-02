@@ -110,4 +110,26 @@
     <string name="question_other_hint">Other answer…</string>
     <string name="question_back">Back</string>
     <string name="question_next">Next</string>
+    <string name="setting_coalesce">Group consecutive tool calls</string>
+    <string name="list_and">and</string>
+    <plurals name="group_edits">
+        <item quantity="one">%1$d file edit</item>
+        <item quantity="other">%1$d file edits</item>
+    </plurals>
+    <plurals name="group_reads">
+        <item quantity="one">%1$d file read</item>
+        <item quantity="other">%1$d file reads</item>
+    </plurals>
+    <plurals name="group_searches">
+        <item quantity="one">%1$d search</item>
+        <item quantity="other">%1$d searches</item>
+    </plurals>
+    <plurals name="group_executions">
+        <item quantity="one">%1$d tool execution</item>
+        <item quantity="other">%1$d tool executions</item>
+    </plurals>
+    <plurals name="group_others">
+        <item quantity="one">%1$d tool call</item>
+        <item quantity="other">%1$d tool calls</item>
+    </plurals>
 </resources>

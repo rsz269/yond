@@ -110,4 +110,26 @@
     <string name="question_other_hint">Otra respuesta…</string>
     <string name="question_back">Atrás</string>
     <string name="question_next">Siguiente</string>
+    <string name="setting_coalesce">Agrupar llamadas a herramientas consecutivas</string>
+    <string name="list_and">y</string>
+    <plurals name="group_edits">
+        <item quantity="one">%1$d edición de archivo</item>
+        <item quantity="other">%1$d ediciones de archivos</item>
+    </plurals>
+    <plurals name="group_reads">
+        <item quantity="one">%1$d lectura de archivo</item>
+        <item quantity="other">%1$d lecturas de archivos</item>
+    </plurals>
+    <plurals name="group_searches">
+        <item quantity="one">%1$d búsqueda</item>
+        <item quantity="other">%1$d búsquedas</item>
+    </plurals>
+    <plurals name="group_executions">
+        <item quantity="one">%1$d ejecución de herramienta</item>
+        <item quantity="other">%1$d ejecuciones de herramientas</item>
+    </plurals>
+    <plurals name="group_others">
+        <item quantity="one">%1$d llamada a herramienta</item>
+        <item quantity="other">%1$d llamadas a herramientas</item>
+    </plurals>
 </resources>

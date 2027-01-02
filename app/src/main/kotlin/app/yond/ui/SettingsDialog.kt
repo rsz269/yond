@@ -21,6 +21,7 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
     private val dialog = AlertDialog.Builder(activity).setTitle(R.string.settings).setView(view).setPositiveButton(R.string.done, null).show()
     private val accept: Switch = view.findViewById(R.id.accept)
     private val acceptAll: Switch = view.findViewById(R.id.accept_all)
+    private val coalesce: Switch = view.findViewById(R.id.coalesce)
 
     init {
         for ((id, kind) in LISTS) view.findViewById<Spinner>(id).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -37,6 +38,7 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
             if (mode != null && value != null) chat.choose(mode.id, value)
         }
         acceptAll.setOnClickListener { chat.choose(ALL, if (acceptAll.isChecked) "on" else "off") }
+        coalesce.setOnClickListener { chat.choose(COALESCE, if (coalesce.isChecked) "on" else "off") }
         view.findViewById<Switch>(R.id.thoughts).run { // of the app, not of the conversation
             isChecked = activity.app.backend.showThoughts
             setOnClickListener { activity.app.backend.showThoughts = isChecked }
@@ -77,6 +79,10 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
         acceptAll.visibility = if (all != null) View.VISIBLE else View.GONE
         acceptAll.isChecked = allOn
         acceptAll.isEnabled = enabled
+        val coal = chat.settings?.find { it.id == COALESCE }
+        coalesce.visibility = if (coal != null) View.VISIBLE else View.GONE
+        coalesce.isChecked = coal?.value != "off"
+        coalesce.isEnabled = enabled
         view.findViewById<TextView>(R.id.accept_note).let {
             it.visibility = if (mode != null || all != null) View.VISIBLE else View.GONE
             it.setText(if (allOn) R.string.setting_accept_all_note else R.string.setting_accept_note)
@@ -94,6 +100,7 @@ class SettingsDialog(activity: Activity, private val chat: Chat) {
     private companion object {
         val LISTS = listOf(R.id.model_list to Setting.Kind.MODEL, R.id.thinking_list to Setting.Kind.THINKING)
         const val ALL = "_yond/accept_all" // yondd's own
+        const val COALESCE = "_yond/coalesce" // yondd's own
         val ACCEPT = setOf("accept-edits", "acceptEdits") // agy's and Claude's
         const val ASK = "default"
     }

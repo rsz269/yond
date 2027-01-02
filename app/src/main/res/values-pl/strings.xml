@@ -114,4 +114,36 @@
     <string name="question_other_hint">Inna odpowiedź…</string>
     <string name="question_back">Wstecz</string>
     <string name="question_next">Dalej</string>
+    <string name="setting_coalesce">Grupuj kolejne wywołania narzędzi</string>
+    <string name="list_and">i</string>
+    <plurals name="group_edits">
+        <item quantity="one">%1$d edycja pliku</item>
+        <item quantity="few">%1$d edycje plików</item>
+        <item quantity="many">%1$d edycji plików</item>
+        <item quantity="other">%1$d edycji plików</item>
+    </plurals>
+    <plurals name="group_reads">
+        <item quantity="one">%1$d odczyt pliku</item>
+        <item quantity="few">%1$d odczyty plików</item>
+        <item quantity="many">%1$d odczytów plików</item>
+        <item quantity="other">%1$d odczytów plików</item>
+    </plurals>
+    <plurals name="group_searches">
+        <item quantity="one">%1$d wyszukiwanie</item>
+        <item quantity="few">%1$d wyszukiwania</item>
+        <item quantity="many">%1$d wyszukiwań</item>
+        <item quantity="other">%1$d wyszukiwań</item>
+    </plurals>
+    <plurals name="group_executions">
+        <item quantity="one">%1$d uruchomienie narzędzia</item>
+        <item quantity="few">%1$d uruchomienia narzędzi</item>
+        <item quantity="many">%1$d uruchomień narzędzi</item>
+        <item quantity="other">%1$d uruchomień narzędzi</item>
+    </plurals>
+    <plurals name="group_others">
+        <item quantity="one">%1$d wywołanie narzędzia</item>
+        <item quantity="few">%1$d wywołania narzędzi</item>
+        <item quantity="many">%1$d wywołań narzędzi</item>
+        <item quantity="other">%1$d wywołań narzędzi</item>
+    </plurals>
 </resources>

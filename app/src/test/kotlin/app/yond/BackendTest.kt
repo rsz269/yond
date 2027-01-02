@@ -55,6 +55,7 @@ class BackendTest {
             is Row.User -> "> ${it.text}" + if (it.sending) " …" else ""
             is Row.Said -> (it.block as Block.Paragraph).text.text
             is Row.Call -> "* ${it.title} ${it.result}".trimEnd()
+            is Row.CallGroup -> "* ${it.title} ${it.result}".trimEnd()
             is Row.Note -> "- ${it.text}"
             is Row.Pictures -> "# " + it.pictures.joinToString { picture -> picture.path?.substringAfterLast('/') ?: "blob" } + if (it.sending) " …" else ""
         }
@@ -143,6 +144,8 @@ class BackendTest {
             assertTrue(chat.loading && chat.reading)
             until("the end") { !chat.loading }
             assertEquals(listOf("reading", "there"), screen.states.distinct())
+            val group = chat.rows.last { it is Row.CallGroup } as Row.CallGroup
+            chat.toggle(group)
             val call = chat.rows.last { it is Row.Call } as Row.Call
             chat.toggle(call)
             while (chat.hasOlder) {
@@ -153,7 +156,11 @@ class BackendTest {
                 until("more") { chat.rows.size > before }
                 assertEquals(listOf(Change(0, 0, chat.rows.size - before)), screen.changes) // so that what is visible stays
             }
-            assertEquals((0 until 1500).flatMap { listOf("> question $it", "* run a$it", "* run b$it", "answer $it") }, chat.texts())
+            assertEquals(
+                (0 until 1499).flatMap { listOf("> question $it", "* 2 tool executions", "answer $it") } +
+                    listOf("> question 1499", "* 2 tool executions", "* run a1499", "* run b1499", "answer 1499"),
+                chat.texts(),
+            )
             assertEquals(listOf("run b1499"), chat.rows.filter { it is Row.Call && it.lines.isNotEmpty() }.map { (it as Row.Call).title })
             chat.release()
         }
@@ -196,7 +203,7 @@ class BackendTest {
                 chat.loadOlder()
                 until("more") { chat.rows.size > before }
             }
-            assertEquals(12_000, chat.rows.size)
+            assertEquals(9_000, chat.rows.size)
             chat.release()
         }
     }
@@ -255,7 +262,7 @@ class BackendTest {
         daemon.start()
         app(pair = true) { backend ->
             backend.setWanted(true)
-            fun Chat.now() = settings?.associate { it.id to it.value }?.minus("_yond/accept_all")
+            fun Chat.now() = settings?.associate { it.id to it.value }?.minus("_yond/accept_all")?.minus("_yond/coalesce")
             val chat = backend.chat(null, path)
             chat.loadSettings()
             until("the connection") { chat.error != null || chat.settings != null }

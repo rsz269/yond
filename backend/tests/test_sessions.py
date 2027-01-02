@@ -224,7 +224,7 @@ async def test_settings(daemon):
         await phone.call("session/set_config_option", sessionId=session, configId="mode", value="accept-edits")
         answer = await phone.call("session/set_config_option", sessionId=session, configId="model", value="claude")
         now = {"model": "claude", "thought_level": "low", "mode": "accept-edits"}
-        now_all = now | {"_yond/accept_all": "off"}
+        now_all = now | {"_yond/accept_all": "off", "_yond/coalesce": "on"}
         assert settings(answer) == now_all == settings(await phone.call("_yond/session/options", sessionId=session))
         assert (await phone.error("session/set_config_option", sessionId=session, configId="thought_level", value="high"))["message"] == "No such choice"
         changed = [n["params"]["session"]["_meta"] for n in phone.notes if n["method"] == "_yond/session/changed"][-1]

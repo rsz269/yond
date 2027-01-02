@@ -55,4 +55,10 @@ private class AndroidStrings(private val context: Context) : Strings {
     override fun exitCode(code: Int) = context.getString(R.string.exit_code, code)
     override val notConnected: String get() = context.getString(R.string.not_connected)
     override fun notSent(error: String) = context.getString(R.string.not_sent, error)
+    override fun groupEdits(n: Int) = context.resources.getQuantityString(R.plurals.group_edits, n, n)
+    override fun groupReads(n: Int) = context.resources.getQuantityString(R.plurals.group_reads, n, n)
+    override fun groupSearches(n: Int) = context.resources.getQuantityString(R.plurals.group_searches, n, n)
+    override fun groupExecutions(n: Int) = context.resources.getQuantityString(R.plurals.group_executions, n, n)
+    override fun groupOthers(n: Int) = context.resources.getQuantityString(R.plurals.group_others, n, n)
+    override val listAnd: String get() = context.getString(R.string.list_and)
 }

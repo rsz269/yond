@@ -82,6 +82,7 @@ class TranscriptTest {
     }
 
     @Test fun editsAndFailures() {
+        conversation.apply(Update.Changed(Session("s", "/p", null, "", seq, false, 0, coalesce = false)))
         call("a", "completed", ""","kind":"edit","content":[{"type":"diff","path":"/p/a.kt","oldText":"1\n2\n","newText":"1\n3\n"}]""")
         call("b", "completed", ""","rawOutput":{"exit_code":2}""")
         transcript.update(emptyList())
@@ -91,6 +92,42 @@ class TranscriptTest {
         assertEquals(listOf("1   1", "2 - 2", "2 + 3"), edit.lines.map { it.text })
         assertEquals(Triple("run b", "exit code 2", Row.Call.State.FAILED), Triple(failure.title, failure.result, failure.state))
         assertEquals(true to false, edit.details to failure.details)
+    }
+
+    @Test fun coalescesConsecutiveCallsWithTwoLevelExpand() {
+        transcript.showThoughts(false)
+        call("e1", "completed", ""","kind":"edit","content":[{"type":"diff","path":"/p/a.kt","oldText":"1\n2\n","newText":"1\n3\n"}]""")
+        say("thinking between calls", "agent_thought")
+        call("e2", "completed", ""","kind":"edit","content":[{"type":"diff","path":"/p/b.kt","oldText":"x\n","newText":"y\n"}]""")
+        call("r1", "completed", ""","kind":"read","title":"File /p/c.kt"""")
+        call("x1", "completed", ""","kind":"execute","rawInput":{"CommandLine":"pytest"}""")
+        transcript.update(emptyList())
+
+        // Level 0: single collapsed summary row.
+        assertEquals(1, transcript.rows.size)
+        val group = transcript.rows[0] as Row.CallGroup
+        assertEquals("2 file edits, 1 file read and 1 tool execution", group.title)
+        assertEquals("+2 -2", group.result)
+        assertEquals(false, group.expanded)
+
+        // Level 1: expand group -> header + 4 nested calls.
+        transcript.toggleGroup(group.firstItem)
+        assertEquals(5, transcript.rows.size)
+        assertEquals(true, (transcript.rows[0] as Row.CallGroup).expanded)
+        val nestedEdit = transcript.rows[1] as Row.Call
+        assertEquals(true, nestedEdit.nested)
+        assertEquals("Edit a.kt", nestedEdit.title)
+        assertEquals(emptyList<Line>(), nestedEdit.lines)
+
+        // Level 2: expand individual call inside the group.
+        transcript.toggle(nestedEdit.item)
+        assertEquals(listOf("1   1", "2 - 2", "2 + 3"), (transcript.rows[1] as Row.Call).lines.map { it.text })
+
+        // Turning off coalesce for this conversation shows individual calls directly.
+        conversation.apply(Update.Changed(Session("s", "/p", null, "", seq, false, 0, coalesce = false)))
+        transcript.update(emptyList())
+        assertEquals(4, transcript.rows.size)
+        assertEquals(false, (transcript.rows[0] as Row.Call).nested)
     }
 
     @Test fun whatMayNotFitInTheTitleIsInTheDetails() {

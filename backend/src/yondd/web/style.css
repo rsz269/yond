@@ -185,6 +185,11 @@ button:disabled { opacity: 0.45; cursor: default; }
 
 /* Tool calls */
 .call-box { display: flex; flex-direction: column; gap: 4px; }
+.call-group { display: flex; flex-direction: column; gap: 4px; }
+.call-group-children {
+  display: flex; flex-direction: column; gap: 4px;
+  padding-left: 14px; margin-left: 5px; border-left: 2px solid var(--border);
+}
 .call-head {
   display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
   padding: 3px 0; background: transparent; text-align: left; width: 100%; border-radius: 4px;

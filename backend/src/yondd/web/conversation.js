@@ -1,7 +1,7 @@
 // Conversation state reducer ported from core/Conversation.kt + app/Transcript.kt.
 
 import { computeDiff, formatDiffLines } from "./diff.js";
-import { t } from "./i18n.js";
+import { t, tPlural } from "./i18n.js";
 import { clean, isPicturePath, parseMarkdown } from "./markdown.js";
 
 const FENCED_RE = /^(`{3,})[a-z]*\n(?:Exit code (\d+)(?:\n|(?=\n`)))?([\s\S]*?)\n?\1\s*$/;
@@ -75,10 +75,12 @@ export class Conversation {
     this.thinking = null;
     this.terminal = false;
     this.updating = false; // yondd is reading what has been said elsewhere
+    this.coalesce = true;
     this.running = false;
     this.lastSeq = 0;
     this.complete = false;
     this.expanded = new Set(); // ids of calls
+    this.expandedGroups = new Set(); // id of the first call in an expanded group
     this._touched = 0;
   }
 
@@ -183,6 +185,11 @@ export class Conversation {
     this.thinking = meta.thinking ?? null;
     this.terminal = Boolean(meta.terminal);
     this.updating = Boolean(meta.updating);
+    const nextCoalesce = meta.coalesce !== false;
+    if (this.coalesce !== nextCoalesce) {
+      this.coalesce = nextCoalesce;
+      this._touch(0);
+    }
     if (this.cwd !== session.cwd) this._touch(0);
     this.cwd = session.cwd;
     if (meta.running) this._setRunning(true);
@@ -556,6 +563,50 @@ export class Conversation {
       expanded: true,
       lines: shown,
       hidden: Math.max(0, lines.length - MAX_CALL_LINES),
+    };
+  }
+
+  callCategory(call) {
+    if (call.kind === "edit" || call.kind === "delete" || call.kind === "move" || call.diffs.length > 0) return "edit";
+    if (call.kind === "read") return "read";
+    if (call.kind === "search") return "search";
+    if (call.kind === "execute") return "execute";
+    return "other";
+  }
+
+  describeGroup(calls) {
+    const counts = { edit: 0, read: 0, search: 0, execute: 0, other: 0 };
+    const diffs = [];
+    let failed = false;
+    let going = false;
+    for (const c of calls) {
+      counts[this.callCategory(c)]++;
+      if (c.diffs.length) diffs.push(...c.diffs);
+      if (c.status === "failed" || (c.exitCode != null && c.exitCode !== 0)) failed = true;
+      else if (this.running && c.status !== "done") going = true;
+    }
+    const keys = [
+      ["edit", "groupEdit"],
+      ["read", "groupRead"],
+      ["search", "groupSearch"],
+      ["execute", "groupExecute"],
+      ["other", "groupOther"],
+    ];
+    const parts = [];
+    for (const [cat, key] of keys) {
+      if (counts[cat] > 0) parts.push(tPlural(key, counts[cat]));
+    }
+    let title;
+    if (parts.length <= 1) title = parts[0] || "";
+    else if (parts.length === 2) title = `${parts[0]} ${t("listAnd")} ${parts[1]}`;
+    else title = `${parts.slice(0, -1).join(", ")} ${t("listAnd")} ${parts[parts.length - 1]}`;
+    const key = calls[0].id;
+    return {
+      key,
+      title,
+      result: this.changesText(diffs),
+      state: failed ? "failed" : going ? "going" : "done",
+      expanded: this.expandedGroups.has(key),
     };
   }
 
