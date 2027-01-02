@@ -1,7 +1,10 @@
 package app.yond.ui
 
 import android.app.Activity
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -19,7 +22,17 @@ fun Activity.show(layout: Int, list: Int = 0) {
     WindowCompat.enableEdgeToEdge(window)
     setContentView(layout)
     val bar = findViewById<View>(R.id.bar)
-    setActionBar(findViewById(R.id.toolbar))
+    val toolbar = findViewById<Toolbar>(R.id.toolbar)
+    fun centerVertically(child: View) {
+        val lp = child.layoutParams as? Toolbar.LayoutParams ?: return
+        lp.gravity = (lp.gravity and Gravity.HORIZONTAL_GRAVITY_MASK) or Gravity.CENTER_VERTICAL
+    }
+    for (i in 0 until toolbar.childCount) centerVertically(toolbar.getChildAt(i))
+    toolbar.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+        override fun onChildViewAdded(parent: View, child: View) = centerVertically(child)
+        override fun onChildViewRemoved(parent: View, child: View) = Unit
+    })
+    setActionBar(toolbar)
     val under = if (list != 0) findViewById<View>(list) else null
     ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { root, insets ->
         val bars = insets.getInsets(
