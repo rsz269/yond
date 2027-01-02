@@ -132,7 +132,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
                 is Row.Note -> {
                     val aboutCall = row.kind == Row.Note.Kind.ALLOWED || row.kind == Row.Note.Kind.REFUSED
                     text.text = if (aboutCall) oneLine(row.text) else row.text
-                    look(15f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.removed else R.color.warning, lines = if (aboutCall) 1 else Int.MAX_VALUE)
+                    look(15f, if (row.kind == Row.Note.Kind.ALLOWED) R.color.dim else if (row.kind == Row.Note.Kind.ERROR) R.color.action_failed else R.color.action_going, lines = if (aboutCall) 1 else Int.MAX_VALUE)
                     place(0, 12)
                 }
                 is Row.Call -> bind(row)
@@ -149,7 +149,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
             text.ellipsize = if (row.title.startsWith("Edit ") || row.title.startsWith("Write ")) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
             result!!.text = row.result
             result.visibility = if (row.result.isEmpty()) View.GONE else View.VISIBLE
-            text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.removed else if (row.state == Row.Call.State.GOING) R.color.warning else R.color.accent))
+            text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.action_failed else if (row.state == Row.Call.State.GOING) R.color.action_going else R.color.action))
             lines!!.visibility = if (row.lines.isEmpty()) View.GONE else View.VISIBLE
             lines.text = styled(context, row.lines)
             more!!.visibility = if (row.hidden > 0) View.VISIBLE else View.GONE
@@ -162,7 +162,7 @@ class RowAdapter(private val chat: Chat) : RecyclerView.Adapter<RecyclerView.Vie
             text.ellipsize = TextUtils.TruncateAt.END
             result!!.text = row.result
             result.visibility = if (row.result.isEmpty()) View.GONE else View.VISIBLE
-            text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.removed else if (row.state == Row.Call.State.GOING) R.color.warning else R.color.accent))
+            text.setTextColor(color(if (row.state == Row.Call.State.FAILED) R.color.action_failed else if (row.state == Row.Call.State.GOING) R.color.action_going else R.color.action))
             lines!!.visibility = View.GONE
             more!!.visibility = View.GONE
             itemView.place(0, 12)

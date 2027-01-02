@@ -13,4 +13,7 @@
     <color name="added">#7FD48F</color>
     <color name="removed">#FF8F8F</color>
     <color name="warning">#F0BE7C</color>
+    <color name="action">#8B9EB3</color>
+    <color name="action_going">#C4A47C</color>
+    <color name="action_failed">#C98A8A</color>
 </resources>
